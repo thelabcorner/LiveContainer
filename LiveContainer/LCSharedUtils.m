@@ -12,6 +12,9 @@ extern NSBundle *lcMainBundle;
 NSString* FBSOpenApplicationOptionKeyActivateAsClassic = @"__ActivateAsClassic";
 NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 
+static NSString *const LCSideStoreRefreshRedirectDateKey = @"LCSideStoreRefreshRedirectDate";
+static BOOL LCSideStoreRefreshNoticePending;
+
 @implementation LCSharedUtils
 
 + (NSString*) teamIdentifier {
@@ -157,6 +160,34 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
         }
     });
     return expiration != nil && LCProfileNeedsRefresh(expiration.timeIntervalSinceNow);
+}
+
++ (void)markSideStoreRefreshRedirect {
+    [lcUserDefaults setObject:NSDate.date forKey:LCSideStoreRefreshRedirectDateKey];
+}
+
++ (void)resolveSideStoreRefreshNotice:(BOOL)launchingSideStore {
+    id requestedAt = [lcUserDefaults objectForKey:LCSideStoreRefreshRedirectDateKey];
+    [lcUserDefaults removeObjectForKey:LCSideStoreRefreshRedirectDateKey];
+    LCSideStoreRefreshNoticePending = launchingSideStore &&
+        [requestedAt isKindOfClass:NSDate.class] &&
+        LCProfileNoticeIsFresh(-[requestedAt timeIntervalSinceNow]) &&
+        [self shouldRedirectGuestToSideStore];
+}
+
+// A launch shortcut can arrive while the foreground SideStore is already open.
++ (void)requestSideStoreRefreshNotice {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![self shouldRedirectGuestToSideStore]) return;
+        LCSideStoreRefreshNoticePending = YES;
+        [NSNotificationCenter.defaultCenter postNotificationName:@"LCSideStoreRefreshNotice" object:nil];
+    });
+}
+
++ (BOOL)takeSideStoreRefreshNotice {
+    BOOL pending = LCSideStoreRefreshNoticePending;
+    LCSideStoreRefreshNoticePending = NO;
+    return pending;
 }
 
 + (BOOL)launchToGuestAppWithClassicMode:(NSUInteger)classicMode {

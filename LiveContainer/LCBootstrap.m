@@ -828,6 +828,7 @@ int LiveContainerMain(int argc, char *argv[]) {
     // Do not repurpose headless LiveProcess requests as a visible SideStore launch.
     if (!isLiveProcess && selectedApp && ![selectedApp isEqualToString:@"builtinSideStore"] &&
         [LCSharedUtils shouldRedirectGuestToSideStore]) {
+        [LCSharedUtils markSideStoreRefreshRedirect];
         selectedApp = @"builtinSideStore";
         selectedContainer = nil;
         launchUrl = nil;
@@ -843,6 +844,10 @@ int LiveContainerMain(int argc, char *argv[]) {
         }
     }
     
+    if (!isLiveProcess) {
+        [LCSharedUtils resolveSideStoreRefreshNotice:isSideStore && [selectedApp isEqualToString:@"builtinSideStore"]];
+    }
+
     if(selectedApp && !isSideStore && !selectedContainer) {
         selectedContainer = [LCSharedUtils findDefaultContainerWithBundleId:selectedApp];
     }

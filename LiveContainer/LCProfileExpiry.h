@@ -57,4 +57,8 @@ static inline bool LCProfileNeedsRefresh(double secondsRemaining) {
     return secondsRemaining < 24.0 * 60.0 * 60.0;
 }
 
+static inline bool LCProfileNoticeIsFresh(double ageSeconds) {
+    return ageSeconds >= 0 && ageSeconds < 60;
+}
+
 #endif

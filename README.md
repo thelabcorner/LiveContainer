@@ -66,7 +66,7 @@ Nightly
 
 ### LiveContainer+SideStore
 
-When the installed LiveContainer provisioning profile has less than 24 hours left, launching a guest opens built-in SideStore instead. Use **My Apps → Refresh All**, then reopen LiveContainer. This does not refresh automatically and does not affect the standalone IPA. If iOS already refuses to open the bundle after expiration, use a standalone sideloader to recover.
+When the installed LiveContainer provisioning profile has less than 24 hours left, launching a guest opens built-in SideStore instead and shows a one-time banner explaining why. Use **My Apps → Refresh All**, then reopen LiveContainer. This does not refresh automatically and does not affect the standalone IPA. If iOS already refuses to open the bundle after expiration, use a standalone sideloader to recover.
 
 |Stable|Nightly|
 |:-:|:-:|

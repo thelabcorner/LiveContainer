@@ -24,6 +24,123 @@
 
 static NSMutableDictionary<NSString *, UIWindow *> *SSVersionWindows;
 static id SSSceneObserver;
+static id SSRefreshNoticeObserver;
+static id SSRefreshKeyWindowObserver;
+static __weak UIView *SSRefreshBanner;
+
+static NSString *SSRefreshText(NSString *key, NSString *fallback) {
+    NSBundle *host = NSUserDefaults.lcMainBundle;
+    NSString *path = [host pathForResource:@"en" ofType:@"lproj"];
+    NSBundle *english = path ? [NSBundle bundleWithPath:path] : nil;
+    return [host localizedStringForKey:key
+                                value:[english localizedStringForKey:key value:fallback table:nil] ?: fallback
+                                table:nil] ?: fallback;
+}
+
+static void SSDismissRefreshBanner(UIView *banner, BOOL animated) {
+    if (!banner.superview) return;
+    if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
+        [banner removeFromSuperview];
+        return;
+    }
+    [UIView animateWithDuration:0.18 animations:^{ banner.alpha = 0; }
+                     completion:^(BOOL finished) { [banner removeFromSuperview]; }];
+}
+
+static void SSShowRefreshNotice(UIWindow *window) {
+    if (!window || !window.isKeyWindow || window.isHidden || window.windowLevel != UIWindowLevelNormal ||
+        window.windowScene.activationState != UISceneActivationStateForegroundActive) return;
+    if (![LCSharedUtils takeSideStoreRefreshNotice]) return;
+    if (SSRefreshBanner.superview == window && SSRefreshBanner.alpha > 0) return;
+
+    [SSRefreshBanner removeFromSuperview];
+
+    // Use the destination's own window and tint, not an alert-level overlay.
+    UIView *banner = [UIView new];
+    banner.translatesAutoresizingMaskIntoConstraints = NO;
+    banner.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    banner.layer.cornerRadius = 16;
+    banner.layer.cornerCurve = kCACornerCurveContinuous;
+    banner.layer.shadowColor = UIColor.blackColor.CGColor;
+    banner.layer.shadowOpacity = 0.16;
+    banner.layer.shadowRadius = 10;
+    banner.layer.shadowOffset = CGSizeMake(0, 3);
+    banner.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(10, 12, 10, 8);
+    banner.accessibilityIdentifier = @"lc.sidestore.refreshNotice";
+
+    UIImageSymbolConfiguration *iconStyle = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleHeadline];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.clockwise.circle" withConfiguration:iconStyle]];
+    icon.tintColor = window.tintColor ?: UIColor.systemBlueColor;
+    icon.isAccessibilityElement = NO;
+
+    UILabel *title = [UILabel new];
+    title.text = SSRefreshText(@"lc.sideStore.refreshNotice.title", @"Opened SideStore");
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    title.textColor = UIColor.labelColor;
+    title.adjustsFontForContentSizeCategory = YES;
+    title.numberOfLines = 0;
+    title.accessibilityTraits |= UIAccessibilityTraitHeader;
+
+    UILabel *body = [UILabel new];
+    body.text = SSRefreshText(@"lc.sideStore.refreshNotice.body",
+                             @"LiveContainer needs a signing refresh. In My Apps, tap Refresh All, then reopen your app.");
+    body.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    body.textColor = UIColor.secondaryLabelColor;
+    body.adjustsFontForContentSizeCategory = YES;
+    body.numberOfLines = 0;
+
+    UIStackView *copy = [[UIStackView alloc] initWithArrangedSubviews:@[title, body]];
+    copy.axis = UILayoutConstraintAxisVertical;
+    copy.spacing = 3;
+    [copy setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIButton *dismiss = [UIButton buttonWithType:UIButtonTypeSystem];
+    [dismiss setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+    dismiss.tintColor = UIColor.secondaryLabelColor;
+    dismiss.accessibilityLabel = SSRefreshText(@"lc.sideStore.refreshNotice.dismiss", @"Dismiss banner");
+    __weak UIView *weakBanner = banner;
+    [dismiss addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        SSDismissRefreshBanner(weakBanner, YES);
+    }] forControlEvents:UIControlEventTouchUpInside];
+    [NSLayoutConstraint activateConstraints:@[
+        [dismiss.widthAnchor constraintEqualToConstant:44],
+        [dismiss.heightAnchor constraintEqualToConstant:44]
+    ]];
+    [icon setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[icon, copy, dismiss]];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10;
+    [banner addSubview:row];
+    [window addSubview:banner];
+
+    UILayoutGuide *safe = window.safeAreaLayoutGuide;
+    UILayoutGuide *margins = banner.layoutMarginsGuide;
+    NSLayoutConstraint *preferredWidth = [banner.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-24];
+    preferredWidth.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [banner.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [banner.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [banner.widthAnchor constraintLessThanOrEqualToConstant:480],
+        [banner.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:12],
+        [banner.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12],
+        preferredWidth,
+        [row.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [row.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:margins.topAnchor],
+        [row.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor]
+    ]];
+    SSRefreshBanner = banner;
+    if (UIAccessibilityIsVoiceOverRunning()) {
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
+                                        [NSString stringWithFormat:@"%@. %@", title.text, body.text]);
+    } else {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (!UIAccessibilityIsVoiceOverRunning()) SSDismissRefreshBanner(weakBanner, YES);
+        });
+    }
+}
 
 @interface PassthroughWindow : UIWindow
 @end
@@ -221,15 +338,28 @@ void installSideStoreHooks(void) {
             UIScene *scene = notification.object;
             
             if ([scene isKindOfClass:UIWindowScene.class]) {
-                SSInstallVersionWindow((UIWindowScene *)scene);
+                UIWindowScene *windowScene = (UIWindowScene *)scene;
+                SSInstallVersionWindow(windowScene);
+                SSShowRefreshNotice(windowScene.keyWindow);
             }
         }];
-        
-        
-        
+        SSRefreshKeyWindowObserver =
+        [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeKeyNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *notification) {
+            if ([notification.object isKindOfClass:UIWindow.class]) SSShowRefreshNotice(notification.object);
+        }];
+        SSRefreshNoticeObserver =
+        [NSNotificationCenter.defaultCenter addObserverForName:@"LCSideStoreRefreshNotice"
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *notification) {
+            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                if ([scene isKindOfClass:UIWindowScene.class]) SSShowRefreshNotice(((UIWindowScene *)scene).keyWindow);
+            }
+        }];
     }
-    
-
 }
 #pragma clang diagnostic pop
 

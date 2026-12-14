@@ -443,6 +443,7 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         NSString* bundleName = nil;
         NSString* openUrl = nil;
         NSString* containerFolderName = nil;
+        BOOL refreshRedirect = NO;
         NSURLComponents* components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
         for (NSURLQueryItem* queryItem in components.queryItems) {
             if ([queryItem.name isEqualToString:@"bundle-name"]) {
@@ -452,6 +453,8 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
                 openUrl = [[NSString alloc] initWithData:decodedData encoding:NSUTF8StringEncoding];
             } else if ([queryItem.name isEqualToString:@"container-folder-name"]) {
                 containerFolderName = queryItem.value;
+            } else if ([queryItem.name isEqualToString:@"refresh-redirect"]) {
+                refreshRedirect = [queryItem.value isEqualToString:@"1"];
             }
         }
         
@@ -463,22 +466,31 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         
         // A warm deep link can otherwise go directly to the current guest.
         Class sharedUtils = NSClassFromString(@"LCSharedUtils");
-        if (bundleName.length && ![bundleName isEqualToString:@"builtinSideStore"] &&
+        BOOL targetsSideStore = [bundleName isEqualToString:@"builtinSideStore"];
+        if (bundleName.length && (!targetsSideStore || refreshRedirect) &&
             [sharedUtils shouldRedirectGuestToSideStore]) {
-            if (NSUserDefaults.isSideStore) return LCControlAppURLHandlingStop;
+            if (NSUserDefaults.isSideStore) {
+                if (!NSUserDefaults.isLiveProcess) [sharedUtils requestSideStoreRefreshNotice];
+                return LCControlAppURLHandlingStop;
+            }
             if (NSUserDefaults.isLiveProcess) {
-                NSString *hostScheme = [NSUserDefaults.standardUserDefaults stringForKey:@"hostUrlScheme"];
+                // Bootstrap has already consumed hostUrlScheme and exposed it here.
+                NSString *hostScheme = NSUserDefaults.lcAppUrlScheme;
                 if (hostScheme.length) {
                     NSURLComponents *redirect = [NSURLComponents new];
                     redirect.scheme = hostScheme;
                     redirect.host = @"livecontainer-launch";
-                    redirect.queryItems = @[[NSURLQueryItem queryItemWithName:@"bundle-name" value:@"builtinSideStore"]];
+                    redirect.queryItems = @[
+                        [NSURLQueryItem queryItemWithName:@"bundle-name" value:@"builtinSideStore"],
+                        [NSURLQueryItem queryItemWithName:@"refresh-redirect" value:@"1"],
+                    ];
                     if (redirect.URL) {
                         [UIApplication.sharedApplication openURL:redirect.URL options:@{} completionHandler:nil];
                         return LCControlAppURLHandlingStop;
                     }
                 }
             } else {
+                [sharedUtils markSideStoreRefreshRedirect];
                 [NSUserDefaults.lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
                 [NSUserDefaults.lcUserDefaults removeObjectForKey:@"selectedContainer"];
                 [NSUserDefaults.lcUserDefaults setObject:@"builtinSideStore" forKey:@"selected"];

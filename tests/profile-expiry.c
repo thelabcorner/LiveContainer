@@ -38,4 +38,9 @@ int main(void) {
     assert(LCProfileNeedsRefresh(0));
     assert(LCProfileNeedsRefresh(-1));
     assert(!LCProfileNeedsRefresh(NAN));
+    assert(LCProfileNoticeIsFresh(0));
+    assert(LCProfileNoticeIsFresh(59.99));
+    assert(!LCProfileNoticeIsFresh(60));
+    assert(!LCProfileNoticeIsFresh(-1));
+    assert(!LCProfileNoticeIsFresh(NAN));
 }
