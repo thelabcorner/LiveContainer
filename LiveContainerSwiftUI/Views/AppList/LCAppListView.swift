@@ -1208,7 +1208,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     }
                 }
-                if let bundleId, bundleId != "ui"{
+                if bundleId == "builtinSideStore", UserDefaults.sideStoreExist() {
+                    let expiryRedirect = components.queryItems?.contains {
+                        $0.name == "refresh-redirect" && $0.value == "1"
+                    } ?? false
+                    if expiryRedirect && LCSharedUtils.shouldRedirectGuestToSideStore() {
+                        Task {
+                            do { try await LCAppModel.openSideStoreForExpiry(delegate: self) }
+                            catch {
+                                errorInfo = error.localizedDescription
+                                errorShow = true
+                            }
+                        }
+                    } else {
+                        LCUtils.openSideStore(delegate: self, urlStr: urlStr)
+                    }
+                } else if let bundleId, bundleId != "ui" {
                     Task { await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr, forceJIT: forceJIT) }
                 }
             }

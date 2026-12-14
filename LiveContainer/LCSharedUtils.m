@@ -1,4 +1,5 @@
 #import "LCSharedUtils.h"
+#import "LCProfileExpiry.h"
 #import "FoundationPrivate.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
@@ -10,6 +11,9 @@ extern NSBundle *lcMainBundle;
 
 NSString* FBSOpenApplicationOptionKeyActivateAsClassic = @"__ActivateAsClassic";
 NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
+
+static NSString *const LCSideStoreRefreshRedirectDateKey = @"LCSideStoreRefreshRedirectDate";
+static BOOL LCSideStoreRefreshNoticePending;
 
 @implementation LCSharedUtils
 
@@ -121,6 +125,69 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 + (NSString *)certificatePassword {
     NSUserDefaults* nud = NSUserDefaults.lcSharedDefaults ?: NSUserDefaults.standardUserDefaults;
     return [nud objectForKey:@"LCCertificatePassword"];
+}
+
++ (BOOL)shouldRedirectGuestToSideStore {
+    if (!NSUserDefaults.sideStoreExist) return NO;
+
+    // Use the installed host, not the guest's main bundle or certificate cache.
+    static NSDate *expiration;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *host = lcMainBundle.bundleURL;
+        if (NSUserDefaults.isLiveProcess) {
+            host = host.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+        }
+        NSURL *url = [host URLByAppendingPathComponent:@"embedded.mobileprovision"];
+        NSNumber *size;
+        if (![url getResourceValue:&size forKey:NSURLFileSizeKey error:nil] ||
+            size.unsignedLongLongValue > 8 * 1024 * 1024) return;
+        NSData *profile = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
+        LCProfileBytes plist;
+        if (!profile || !LCProfileGetPlist((LCProfileBytes){profile.bytes, profile.length}, &plist)) {
+            if (profile) NSLog(@"[LC] Cannot read installed profile expiry; leaving guest launches unchanged.");
+            return;
+        }
+        id decoded = [NSPropertyListSerialization propertyListWithData:[NSData dataWithBytes:plist.bytes length:plist.length]
+                                                              options:NSPropertyListImmutable format:NULL error:NULL];
+        NSDictionary *fields = [decoded isKindOfClass:NSDictionary.class] ? decoded : nil;
+        NSDate *expires = [fields[@"ExpirationDate"] isKindOfClass:NSDate.class] ? fields[@"ExpirationDate"] : nil;
+        NSDate *created = [fields[@"CreationDate"] isKindOfClass:NSDate.class] ? fields[@"CreationDate"] : nil;
+        if (expires && (!created || [expires compare:created] == NSOrderedDescending)) {
+            expiration = expires;
+        } else {
+            NSLog(@"[LC] Invalid installed profile expiry; leaving guest launches unchanged.");
+        }
+    });
+    return expiration != nil && LCProfileNeedsRefresh(expiration.timeIntervalSinceNow);
+}
+
++ (void)markSideStoreRefreshRedirect {
+    [lcUserDefaults setObject:NSDate.date forKey:LCSideStoreRefreshRedirectDateKey];
+}
+
++ (void)resolveSideStoreRefreshNotice:(BOOL)launchingSideStore {
+    id requestedAt = [lcUserDefaults objectForKey:LCSideStoreRefreshRedirectDateKey];
+    [lcUserDefaults removeObjectForKey:LCSideStoreRefreshRedirectDateKey];
+    LCSideStoreRefreshNoticePending = launchingSideStore &&
+        [requestedAt isKindOfClass:NSDate.class] &&
+        LCProfileNoticeIsFresh(-[requestedAt timeIntervalSinceNow]) &&
+        [self shouldRedirectGuestToSideStore];
+}
+
+// A launch shortcut can arrive while the foreground SideStore is already open.
++ (void)requestSideStoreRefreshNotice {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![self shouldRedirectGuestToSideStore]) return;
+        LCSideStoreRefreshNoticePending = YES;
+        [NSNotificationCenter.defaultCenter postNotificationName:@"LCSideStoreRefreshNotice" object:nil];
+    });
+}
+
++ (BOOL)takeSideStoreRefreshNotice {
+    BOOL pending = LCSideStoreRefreshNoticePending;
+    LCSideStoreRefreshNoticePending = NO;
+    return pending;
 }
 
 + (BOOL)launchToGuestAppWithClassicMode:(NSUInteger)classicMode {

@@ -53,6 +53,10 @@ jobs:
           file_to_build=`ls -A | grep -i \\.xcworkspace\$ || ls -A | grep -i \\.xcodeproj\$`
           file_to_build=`echo $file_to_build | awk '{$1=$1;print}'`
           echo "file_to_build=$file_to_build" >> $GITHUB_OUTPUT
+      - name: Test SideStore profile expiry
+        run: |
+          xcrun clang -std=c11 -Wall -Wextra -Werror tests/profile-expiry.c -o "$RUNNER_TEMP/profile-expiry-test"
+          "$RUNNER_TEMP/profile-expiry-test"
       - name: Prepare Dependencies
         run: |
           sh .github/prepare_dependencies.sh

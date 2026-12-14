@@ -5,6 +5,11 @@
 + (NSString *)appGroupID;
 + (NSURL*) appGroupPath;
 + (NSString *)certificatePassword;
++ (BOOL)shouldRedirectGuestToSideStore;
++ (void)markSideStoreRefreshRedirect;
++ (void)resolveSideStoreRefreshNotice:(BOOL)launchingSideStore;
++ (void)requestSideStoreRefreshNotice;
++ (BOOL)takeSideStoreRefreshNotice;
 + (BOOL)launchToGuestAppWithClassicMode:(NSUInteger)classicMode;
 + (BOOL)launchToGuestAppWithURL:(NSURL *)url;
 + (void)setWebPageUrlForNextLaunch:(NSString*)urlString;
