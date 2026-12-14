@@ -221,9 +221,28 @@ class LCAppModel: ObservableObject, Hashable {
         hasher.combine(ObjectIdentifier(self))
     }
     
+    @MainActor private static var openingSideStoreForExpiry = false
+
+    @MainActor private static func openSideStoreForExpiry(delegate: LCAppModelDelegate?) async throws {
+        guard !openingSideStoreForExpiry else { return }
+        openingSideStoreForExpiry = true
+        defer { openingSideStoreForExpiry = false }
+        let sideStore = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared, delegate: delegate)
+        // Never forward the original guest's URL to SideStore.
+        UserDefaults.standard.removeObject(forKey: "launchAppUrlScheme")
+        try await sideStore.runApp(multitask: false, bundleIdOverride: "builtinSideStore")
+    }
+
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
     func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil) async throws{
         if isAppRunning {
+            return
+        }
+
+        if !(appInfo is BuiltInSideStoreAppInfo),
+           bundleIdOverride != "builtinSideStore",
+           LCSharedUtils.shouldRedirectGuestToSideStore() {
+            try await Self.openSideStoreForExpiry(delegate: delegate)
             return
         }
         

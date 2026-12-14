@@ -65,6 +65,9 @@ Nightly
 </table>
 
 ### LiveContainer+SideStore
+
+When the installed LiveContainer provisioning profile has less than 24 hours left, launching a guest opens built-in SideStore instead. Use **My Apps → Refresh All**, then reopen LiveContainer. This does not refresh automatically and does not affect the standalone IPA. If iOS already refuses to open the bundle after expiration, use a standalone sideloader to recover.
+
 |Stable|Nightly|
 |:-:|:-:|
 |<a href="https://github.com/LiveContainer/LiveContainer/releases/latest/download/LiveContainer+SideStore.ipa" target="_blank"><img src="https://raw.githubusercontent.com/StikStore/altdirect/refs/heads/main/assets/png/Download_Blue.png" alt="Download .ipa" width="200" /></a>|<a href="https://github.com/LiveContainer/LiveContainer/releases/download/nightly/LiveContainer+SideStore.ipa" target="_blank"><img src="https://raw.githubusercontent.com/StikStore/altdirect/refs/heads/main/assets/png/Download_Blue.png" alt="Download .ipa" width="200" /></a>|

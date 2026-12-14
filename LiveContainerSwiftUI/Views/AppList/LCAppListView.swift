@@ -1208,7 +1208,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     }
                 }
-                if let bundleId, bundleId != "ui"{
+                if bundleId == "builtinSideStore", UserDefaults.sideStoreExist() {
+                    LCUtils.openSideStore(delegate: self, urlStr: urlStr)
+                } else if let bundleId, bundleId != "ui" {
                     Task { await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr, forceJIT: forceJIT) }
                 }
             }

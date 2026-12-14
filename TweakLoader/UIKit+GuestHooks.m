@@ -461,6 +461,32 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
             return LCControlAppURLHandlingStop;
         }
         
+        // A warm deep link can otherwise go directly to the current guest.
+        Class sharedUtils = NSClassFromString(@"LCSharedUtils");
+        if (bundleName.length && ![bundleName isEqualToString:@"builtinSideStore"] &&
+            [sharedUtils shouldRedirectGuestToSideStore]) {
+            if (NSUserDefaults.isSideStore) return LCControlAppURLHandlingStop;
+            if (NSUserDefaults.isLiveProcess) {
+                NSString *hostScheme = [NSUserDefaults.standardUserDefaults stringForKey:@"hostUrlScheme"];
+                if (hostScheme.length) {
+                    NSURLComponents *redirect = [NSURLComponents new];
+                    redirect.scheme = hostScheme;
+                    redirect.host = @"livecontainer-launch";
+                    redirect.queryItems = @[[NSURLQueryItem queryItemWithName:@"bundle-name" value:@"builtinSideStore"]];
+                    if (redirect.URL) {
+                        [UIApplication.sharedApplication openURL:redirect.URL options:@{} completionHandler:nil];
+                        return LCControlAppURLHandlingStop;
+                    }
+                }
+            } else {
+                [NSUserDefaults.lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
+                [NSUserDefaults.lcUserDefaults removeObjectForKey:@"selectedContainer"];
+                [NSUserDefaults.lcUserDefaults setObject:@"builtinSideStore" forKey:@"selected"];
+                [sharedUtils launchToGuestAppWithClassicMode:0];
+                return LCControlAppURLHandlingStop;
+            }
+        }
+
         NSString* containerId = [NSString stringWithUTF8String:getenv("HOME")].lastPathComponent;
         if(!containerFolderName) {
             containerFolderName = findDefaultContainerWithBundleId(bundleName);
