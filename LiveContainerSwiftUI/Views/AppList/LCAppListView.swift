@@ -1019,8 +1019,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         
-        if appFound == nil && bundleId == "builtinSideStore" {
-            appFound = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared)
+        if appFound == nil && bundleId == BuiltInSideStoreAppInfo.launchBundleName && UserDefaults.sideStoreExist() {
+            appFound = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared, delegate: self)
         }
         
         if isFoundAppLocked && !sharedModel.isHiddenAppUnlocked {
