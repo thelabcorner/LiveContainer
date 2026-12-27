@@ -1,282 +1,41 @@
-name: Xcode - Build
-
-on: 
+name: Deliver validated profile fix IPA
+on:
   push:
-  pull_request:
-  workflow_dispatch:
-    inputs: 
-      release__nightly:
-        description: Create a nightly release
-        type: boolean
-        required: false
-
+    branches: [delivery/profile-fix-363210]
+permissions:
+  actions: read
+  contents: write
 jobs:
-  profile-policy:
-    name: Profile evidence policy and patches
+  deliver:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-      - name: Checkout pinned SideStore source
-        uses: actions/checkout@v6
-        with:
-          repository: LiveContainer/SideStore
-          ref: 6c257acf15ef95a47759aaf4ff73819d5305d03a
-          path: sidestore-source
-          submodules: recursive
-      - name: Validate integration patches
-        run: |
-          git -C sidestore-source apply --check "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
-          git -C sidestore-source/Dependencies/minimuxer apply --check "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
-          git -C sidestore-source apply "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
-          git -C sidestore-source/Dependencies/minimuxer apply "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
-      - name: Test redirect and retry policy
-        run: |
-          cc -std=c11 -Wall -Wextra -Werror tests/profile-expiry.c -o "$RUNNER_TEMP/profile-expiry-test"
-          "$RUNNER_TEMP/profile-expiry-test"
-          sh -n .github/build_github.sh
-          swiftc sidestore-source/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift tests/profile-evidence-matching.swift -o "$RUNNER_TEMP/profile-matching-test"
-          "$RUNNER_TEMP/profile-matching-test"
-          swiftc sidestore-source/SideStore/Core/Profiles/LCProfileMutationLock.swift tests/profile-mutation-lock.swift -o "$RUNNER_TEMP/profile-lock-test"
-          timeout 30s "$RUNNER_TEMP/profile-lock-test"
-          python3 tests/test_validate_profile_ipa.py
-
-  ios18-diagnostic:
-    name: Profile fix IPA (Xcode 26.6, Intel Mac)
-    needs: [profile-policy]
-    permissions:
-      contents: write
-    if: github.ref == 'refs/heads/fix/false-sidestore-expiry-redirect' && github.event_name == 'push'
-    runs-on: macos-26-intel
-    env:
-      scheme: LiveContainer
-      archive_path: archive
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - name: Checkout pinned SideStore source
-        uses: actions/checkout@v6
-        with:
-          repository: LiveContainer/SideStore
-          ref: 6c257acf15ef95a47759aaf4ff73819d5305d03a
-          path: sidestore-source
-          submodules: recursive
-      - name: Apply bridge patches
-        run: |
-          git -C sidestore-source apply "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
-          git -C sidestore-source/Dependencies/minimuxer apply "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
-      - name: Select Xcode 26.6
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '26.6'
-      - name: Prepare dependencies
-        run: |
-          uname -m
-          xcodebuild -version
-          # Upstream publishes a native Intel executable; verify its released digest.
-          mkdir -p "$RUNNER_TEMP/profile-tools"
-          curl --fail --location --retry 3 --connect-timeout 20 --max-time 120 \
-            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 \
-            -o "$RUNNER_TEMP/profile-tools/ldid"
-          echo "d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  $RUNNER_TEMP/profile-tools/ldid" | shasum -a 256 -c -
-          chmod +x "$RUNNER_TEMP/profile-tools/ldid"
-          echo "$RUNNER_TEMP/profile-tools" >> "$GITHUB_PATH"
-          file "$RUNNER_TEMP/profile-tools/ldid"
-          sh .github/prepare_dependencies.sh
-      - name: Build SideStore
-        working-directory: sidestore-source
-        run: make build fakesign ipa
-      - name: Archive LiveContainer
-        run: xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
-      - name: Package experimental IPA
-        env:
-          SIDESTORE_IPA: ${{ github.workspace }}/sidestore-source/SideStore.ipa
-        run: sh .github/build_github.sh
-      - name: Validate experimental IPA
-        run: python3 tests/validate-profile-ipa.py 'LiveContainer+SideStore.ipa'
-      - name: Upload experimental SideStore IPA
-        uses: actions/upload-artifact@v7
+      - uses: actions/checkout@v6
+      - name: Recover already validated IPA
+        uses: actions/download-artifact@v8
         with:
           name: LiveContainer-SideStore-xcode26-experimental
-          path: LiveContainer+SideStore.ipa
-      - name: Prepare direct IPA download
+          run-id: 52147248006
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/recovered-ipa
+      - name: Validate exact recovered file
         run: |
-          cp 'LiveContainer+SideStore.ipa' LiveContainer-SideStore.ipa
-          shasum -a 256 LiveContainer-SideStore.ipa
-      - name: Publish experimental IPA
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: profile-fix-${{ github.sha }}
-          name: "Experimental profile fix ${{ github.sha }}"
-          prerelease: true
-          target_commitish: ${{ github.sha }}
-          body: |
-            Experimental build for validating LiveContainer's installed-profile refresh check.
-            This build has not been verified on an iPhone. Install as an update; do not delete the existing app or its data.
-          files: LiveContainer-SideStore.ipa
-          fail_on_unmatched_files: true
-
-  build:
-    name: Build using xcodebuild command
-    if: github.ref != 'refs/heads/fix/false-sidestore-expiry-redirect' || github.event_name != 'push'
-    needs: [profile-policy]
-    runs-on: xcode-27
-    env:
-      scheme: LiveContainer
-      archive_path: archive
-    outputs:
-      scheme: ${{ steps.scheme.outputs.scheme }}
-      archive_path: ${{ env.archive_path }}
-      artifact: ${{ env.scheme }}.ipa
-      artifact2: ${{ env.scheme }}+SideStore.ipa
-    steps:
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '27.2'
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-      - name: Checkout pinned SideStore source
-        uses: actions/checkout@v6
-        with:
-          repository: LiveContainer/SideStore
-          ref: 6c257acf15ef95a47759aaf4ff73819d5305d03a
-          path: sidestore-source
-          submodules: recursive
-      - name: Apply profile evidence bridge
-        run: |
-          git -C sidestore-source apply --check "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
-          git -C sidestore-source apply "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
-          git -C sidestore-source/Dependencies/minimuxer apply --check "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
-          git -C sidestore-source/Dependencies/minimuxer apply "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
-      - name: Set Scheme
-        id: scheme
-        run: |
-          if [ $scheme = default ]
-          then
-            scheme_list=$(xcodebuild -list -json | tr -d "\n")
-            scheme=$(echo $scheme_list | ruby -e "require 'json'; puts JSON.parse(STDIN.gets)['project']['targets'][0]")
-            echo Using default scheme: $scheme
-          else
-            echo Using configured scheme: $scheme
-          fi
-          echo "scheme=$scheme" >> $GITHUB_OUTPUT
-      - name: Set filetype_parameter
-        id: filetype_parameter
-        run: |
-          filetype_parameter=`ls -A | grep -i \\.xcworkspace\$ && echo workspace || echo project`
-          echo "filetype_parameter=$filetype_parameter" >> $GITHUB_OUTPUT
-      - name: Set file_to_build
-        id: file_to_build
-        run: |
-          file_to_build=`ls -A | grep -i \\.xcworkspace\$ || ls -A | grep -i \\.xcodeproj\$`
-          file_to_build=`echo $file_to_build | awk '{$1=$1;print}'`
-          echo "file_to_build=$file_to_build" >> $GITHUB_OUTPUT
-      - name: Test SideStore profile expiry
-        run: |
-          xcrun clang -std=c11 -Wall -Wextra -Werror tests/profile-expiry.c -o "$RUNNER_TEMP/profile-expiry-test"
-          "$RUNNER_TEMP/profile-expiry-test"
-      - name: Prepare Dependencies
-        run: |
-          sh .github/prepare_dependencies.sh
-      - name: Build integrated SideStore
-        working-directory: sidestore-source
-        run: |
-          brew install ldid
-          make build fakesign ipa
-      - name: Archive
-        env:
-          scheme: ${{ steps.scheme.outputs.scheme }}
-          filetype_parameter: ${{ steps.filetype_parameter.outputs.filetype_parameter }}
-          file_to_build: ${{ steps.file_to_build.outputs.file_to_build }}
-        run: xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -"$filetype_parameter" "$file_to_build" -sdk iphoneos -arch arm64 -configuration Release | xcpretty && exit ${PIPESTATUS[0]}
-      - name: Tar Build Artifact
-        run: tar -cvf "$archive_path.xcarchive.tar" "$archive_path.xcarchive"
-      - name: Upload a Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.archive_path }}.xcarchive.tar
-          path: ${{ env.archive_path }}.xcarchive.tar
-      - name: Create IPA
-        env:
-          SIDESTORE_IPA: ${{ github.workspace }}/sidestore-source/SideStore.ipa
-        run: |
-          sh .github/build_github.sh
-      - name: Validate integrated IPA
-        run: python3 tests/validate-profile-ipa.py 'LiveContainer+SideStore.ipa'
-
-      - name: Upload a Build Artifact
+          cd "$RUNNER_TEMP/recovered-ipa"
+          echo "c45272d6a6b05b23079e531428b49a8fbdf44ca5b02e425ef9049c59fe2fb5ed  LiveContainer+SideStore.ipa" | sha256sum -c -
+          python3 "$GITHUB_WORKSPACE/tests/validate-profile-ipa.py" 'LiveContainer+SideStore.ipa'
+          mv 'LiveContainer+SideStore.ipa' LiveContainer-SideStore.ipa
+      - name: Upload standalone IPA
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.scheme }}.ipa
-          path: ${{ env.scheme }}.ipa
-      
-      - name: Upload LiveContainer+SideStore
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.scheme }}+SideStore.ipa
-          path: ${{ env.scheme }}+SideStore.ipa
-
-  release__nightly:
-    name: Nightly Release
-    permissions:
-      contents: write
-    if: inputs.release__nightly || github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-latest
-    needs: [build]
-    concurrency:
-      group: release__nightly
-      cancel-in-progress: true
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Download a Build Artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.build.outputs.artifact }}
-      - name: Download a Build Artifact2
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.build.outputs.artifact2 }}
-      - name: Get Commit Info
-        id: commit_info
+          path: ${{ runner.temp }}/recovered-ipa/LiveContainer-SideStore.ipa
+          archive: false
+          if-no-files-found: error
+      - name: Publish direct download
         run: |
-          COMMIT_SHA=$(git rev-parse HEAD)
-          COMMIT_MSG=$(git log -1 --pretty=%s)
-          echo "COMMIT_SHA=$COMMIT_SHA" >> $GITHUB_ENV
-          echo "COMMIT_MSG=$COMMIT_MSG" >> $GITHUB_ENV
-      - name: Update AltStore source
-        id: update_source
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NIGHTLY_LINK: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
-          commit_sha: ${{ env.COMMIT_SHA }}
-          commit_msg: ${{ env.COMMIT_MSG }}
-        run: |
-          python .github/update_json.py
-      - name: Nightly Release
-        uses: andelf/nightly-release@5834076edc55cc05975561c9722043f072ac5c26
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with: 
-          body: |
-            **Commit:** [${{ github.sha }}](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
-            **Message:** ${{ github.event.head_commit.message }}
-            
-            This is a nightly release [created automatically with GitHub Actions workflow](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}).
-          files: |
-            ${{ needs.build.outputs.artifact }}
-            ${{ needs.build.outputs.artifact2 }}
-            .github/apps_nightly.json
-      - name: Update apps.json in Release 1.0
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: "1.0"
-          files: |
-            .github/apps_ss_lc.json
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan profile-fix-ipa-363210
+          cp "$RUNNER_TEMP/recovered-ipa/LiveContainer-SideStore.ipa" .
+          git add -- LiveContainer-SideStore.ipa
+          git commit -m "Validated experimental profile-fix IPA (363210a)"
+          git push origin HEAD:refs/heads/profile-fix-ipa-363210
+          echo "Download commit: $(git rev-parse HEAD)"
