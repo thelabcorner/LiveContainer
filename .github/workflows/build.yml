@@ -118,7 +118,6 @@ jobs:
           chmod +x "$RUNNER_TEMP/profile-tools/ldid"
           echo "$RUNNER_TEMP/profile-tools" >> "$GITHUB_PATH"
           file "$RUNNER_TEMP/profile-tools/ldid"
-          sh .github/prepare_dependencies.sh
       - name: Build integrated SideStore
         working-directory: sidestore-source
         run: |
