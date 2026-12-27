@@ -38,6 +38,7 @@ struct AppReplaceOption : Hashable {
 
 struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var didAppear = false
+    @State private var profileEvidenceNeedsAttention = false
     // ipa choosing stuff
     @State var choosingIPA = false
     @State var errorShow = false
@@ -130,6 +131,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         EmptyView()
                 })
                 .hidden()
+
+                if profileEvidenceNeedsAttention {
+                    Button {
+                        LCUtils.openSideStore(delegate: self)
+                    } label: {
+                        Label("lc.sideStore.profileUnknown".loc, systemImage: "exclamationmark.circle")
+                            .font(.footnote)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(.horizontal)
+                }
                 
                 LazyVStack {
                     ForEach(filteredApps, id: \.self) { app in
@@ -486,6 +498,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     func onAppear() {
         LCSharedUtils.scheduleProfileEvidenceProbeIfNeeded()
+        profileEvidenceNeedsAttention = LCSharedUtils.profileEvidenceNeedsAttention()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            profileEvidenceNeedsAttention = LCSharedUtils.profileEvidenceNeedsAttention()
+        }
         for app in sharedModel.apps {
             app.delegate = self
         }

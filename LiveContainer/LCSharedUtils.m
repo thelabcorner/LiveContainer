@@ -218,6 +218,19 @@ static BOOL LCSideStoreRefreshNoticePending;
     ((void (*)(id, SEL))[probe methodForSelector:selector])(probe, selector);
 }
 
++ (BOOL)profileEvidenceNeedsAttention {
+    if (!NSUserDefaults.sideStoreExist) return NO;
+    NSDictionary *record = [self installedProfileEvidence];
+    NSDate *observed = record[@"observedAt"];
+    NSDate *expires = record[@"expirationDate"];
+    id attempt = [lcUserDefaults objectForKey:@"LCProfileEvidenceProbeAttempt"];
+    BOOL hasAttempt = [attempt isKindOfClass:NSDate.class];
+    return LCProfileEvidenceNeedsAttention(observed && expires,
+                                           observed ? -observed.timeIntervalSinceNow : 0,
+                                           expires ? expires.timeIntervalSinceNow : 0,
+                                           hasAttempt, hasAttempt ? -[attempt timeIntervalSinceNow] : 0);
+}
+
 + (void)markSideStoreRefreshRedirect {
     [lcUserDefaults setObject:NSDate.date forKey:LCSideStoreRefreshRedirectDateKey];
     NSString *key = [self profileRedirectCooldownKey];

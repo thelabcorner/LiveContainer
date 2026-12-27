@@ -85,6 +85,16 @@ static inline bool LCProfileEvidenceShouldProbe(bool hasEvidence, double observa
     return true;
 }
 
+static inline bool LCProfileEvidenceNeedsAttention(bool hasEvidence, double observationAge,
+                                                    double secondsRemaining, bool hasAttempt,
+                                                    double attemptAge) {
+    bool usable = hasEvidence && isfinite(observationAge) && observationAge >= 0 &&
+                  isfinite(secondsRemaining);
+    if (usable && (observationAge <= 10.0 * 60.0 ||
+                   (observationAge < 24.0 * 60.0 * 60.0 && secondsRemaining > 30.0 * 60.0 * 60.0))) return false;
+    return hasAttempt && isfinite(attemptAge) && attemptAge >= 30.0;
+}
+
 static inline bool LCProfileNoticeIsFresh(double ageSeconds) {
     return ageSeconds >= 0 && ageSeconds < 60;
 }

@@ -7,6 +7,7 @@
 + (NSString *)certificatePassword;
 + (BOOL)shouldRedirectGuestToSideStore;
 + (void)scheduleProfileEvidenceProbeIfNeeded;
++ (BOOL)profileEvidenceNeedsAttention;
 + (void)markSideStoreRefreshRedirect;
 + (void)resolveSideStoreRefreshNotice:(BOOL)launchingSideStore;
 + (void)requestSideStoreRefreshNotice;

@@ -1,6 +1,12 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "lc.sideStore.profileUnknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Signing status couldn't be verified yet. Connect your SideStore VPN, then open SideStore to check." } }
+      }
+    },
     "lc.sideStore.refreshNotice.body" : {
       "extractionState" : "manual",
       "localizations" : {
