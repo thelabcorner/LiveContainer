@@ -46,6 +46,11 @@ int main(void) {
     assert(!LCProfileEvidenceNeedsRedirect(0, 86400));
     assert(!LCProfileEvidenceNeedsRedirect(0, NAN));
     assert(!LCProfileEvidenceNeedsRedirect(0, -INFINITY));
+    assert(LCProfileRedirectCooldownElapsed(false, 0));
+    assert(!LCProfileRedirectCooldownElapsed(true, 899));
+    assert(LCProfileRedirectCooldownElapsed(true, 900));
+    assert(!LCProfileRedirectCooldownElapsed(true, -1));
+    assert(!LCProfileRedirectCooldownElapsed(true, NAN));
     assert(LCProfileEvidenceShouldProbe(false, 0, 0, false, 0));
     assert(!LCProfileEvidenceShouldProbe(false, 0, 0, true, 3599));
     assert(LCProfileEvidenceShouldProbe(false, 0, 0, true, 3600));

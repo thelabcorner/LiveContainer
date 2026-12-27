@@ -66,6 +66,11 @@ static inline bool LCProfileEvidenceNeedsRedirect(double observationAge, double 
            LCProfileNeedsRefresh(secondsRemaining);
 }
 
+static inline bool LCProfileRedirectCooldownElapsed(bool hasRedirect, double age) {
+    if (!hasRedirect) return true;
+    return isfinite(age) && age >= 15.0 * 60.0;
+}
+
 static inline bool LCProfileEvidenceShouldProbe(bool hasEvidence, double observationAge,
                                                  double secondsRemaining, bool hasAttempt,
                                                  double attemptAge) {

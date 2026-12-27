@@ -169,12 +169,29 @@ static BOOL LCSideStoreRefreshNoticePending;
     return record;
 }
 
-+ (BOOL)shouldRedirectGuestToSideStore {
++ (BOOL)profileEvidenceRequiresRefresh {
     NSDictionary *record = [self installedProfileEvidence];
     NSDate *observed = record[@"observedAt"];
     NSDate *expires = record[@"expirationDate"];
     if (!observed || !expires) return NO;
     return LCProfileEvidenceNeedsRedirect(-observed.timeIntervalSinceNow, expires.timeIntervalSinceNow);
+}
+
++ (NSString *)profileRedirectCooldownKey {
+    NSURL *hostURL = lcMainBundle.bundleURL;
+    if (NSUserDefaults.isLiveProcess) hostURL = hostURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+    NSString *identifier = [NSBundle bundleWithURL:hostURL].bundleIdentifier ?: hostURL.path;
+    return identifier ? [@"LCSideStoreRefreshRedirectLastDate." stringByAppendingString:identifier] : nil;
+}
+
++ (BOOL)shouldRedirectGuestToSideStore {
+    if (![self profileEvidenceRequiresRefresh]) return NO;
+    NSString *key = [self profileRedirectCooldownKey];
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults ?: lcUserDefaults;
+    if (!key || !defaults) return NO;
+    id last = [defaults objectForKey:key];
+    BOOL hasRedirect = [last isKindOfClass:NSDate.class];
+    return LCProfileRedirectCooldownElapsed(hasRedirect, hasRedirect ? -[last timeIntervalSinceNow] : 0);
 }
 
 + (void)scheduleProfileEvidenceProbeIfNeeded {
@@ -197,6 +214,8 @@ static BOOL LCSideStoreRefreshNoticePending;
 
 + (void)markSideStoreRefreshRedirect {
     [lcUserDefaults setObject:NSDate.date forKey:LCSideStoreRefreshRedirectDateKey];
+    NSString *key = [self profileRedirectCooldownKey];
+    if (key) [(NSUserDefaults.lcSharedDefaults ?: lcUserDefaults) setObject:NSDate.date forKey:key];
 }
 
 + (void)resolveSideStoreRefreshNotice:(BOOL)launchingSideStore {
@@ -205,13 +224,13 @@ static BOOL LCSideStoreRefreshNoticePending;
     LCSideStoreRefreshNoticePending = launchingSideStore &&
         [requestedAt isKindOfClass:NSDate.class] &&
         LCProfileNoticeIsFresh(-[requestedAt timeIntervalSinceNow]) &&
-        [self shouldRedirectGuestToSideStore];
+        [self profileEvidenceRequiresRefresh];
 }
 
 // A launch shortcut can arrive while the foreground SideStore is already open.
 + (void)requestSideStoreRefreshNotice {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (![self shouldRedirectGuestToSideStore]) return;
+        if (![self profileEvidenceRequiresRefresh]) return;
         LCSideStoreRefreshNoticePending = YES;
         [NSNotificationCenter.defaultCenter postNotificationName:@"LCSideStoreRefreshNotice" object:nil];
     });
