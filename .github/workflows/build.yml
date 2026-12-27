@@ -38,6 +38,54 @@ jobs:
           swiftc sidestore-source/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift tests/profile-evidence-matching.swift -o "$RUNNER_TEMP/profile-matching-test"
           "$RUNNER_TEMP/profile-matching-test"
 
+  ios18-diagnostic:
+    name: Experimental iOS 18 build (Xcode 26)
+    if: github.ref == 'refs/heads/fix/false-sidestore-expiry-redirect' && github.event_name == 'push'
+    continue-on-error: true
+    needs: [profile-policy]
+    runs-on: macos-26
+    env:
+      scheme: LiveContainer
+      archive_path: archive
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Checkout pinned SideStore source
+        uses: actions/checkout@v6
+        with:
+          repository: LiveContainer/SideStore
+          ref: 6c257acf15ef95a47759aaf4ff73819d5305d03a
+          path: sidestore-source
+          submodules: recursive
+      - name: Apply bridge patches
+        run: |
+          git -C sidestore-source apply "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
+          git -C sidestore-source/Dependencies/minimuxer apply "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
+      - name: Select Xcode 26.6
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+      - name: Prepare dependencies
+        run: |
+          brew install ldid
+          sh .github/prepare_dependencies.sh
+      - name: Build SideStore
+        working-directory: sidestore-source
+        run: make build fakesign ipa
+      - name: Archive LiveContainer
+        run: xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
+      - name: Package experimental IPA
+        env:
+          SIDESTORE_IPA: ${{ github.workspace }}/sidestore-source/SideStore.ipa
+        run: sh .github/build_github.sh
+      - name: Upload experimental SideStore IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: LiveContainer-SideStore-xcode26-experimental
+          path: LiveContainer+SideStore.ipa
+
   build:
     name: Build using xcodebuild command
     needs: [profile-policy]
