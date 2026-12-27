@@ -66,10 +66,10 @@ index 9dfb2c5d..5136424f 100644
      #if targetEnvironment(simulator)
 diff --git a/SideStore/Core/Profiles/LCHostProfileEvidence.swift b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
 new file mode 100644
-index 00000000..a2fd2981
+index 00000000..b3759f38
 --- /dev/null
 +++ b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,211 @@
 +//
 +//  LCHostProfileEvidence.swift
 +//  SideStore
@@ -208,7 +208,10 @@ index 00000000..a2fd2981
 +            for data in profileData {
 +                // A profile we cannot decode could be a newer compatible one.
 +                // Treat the entire observation as unknown rather than skipping it.
-+                guard let profile = try? ALTProvisioningProfile(data: data) else { return }
++                guard let profile = try? ALTProvisioningProfile(data: data) else {
++                    debugLog("[LC profile evidence] An installed profile could not be decoded; status is unknown.")
++                    return
++                }
 +                if let signedTeam = signedEntitlements["com.apple.developer.team-identifier"] as? String,
 +                   signedTeam != profile.teamIdentifier { continue }
 +                guard profile.creationDate < profile.expirationDate,
@@ -233,9 +236,15 @@ index 00000000..a2fd2981
 +                candidates.append(profile)
 +            }
 +            // No suitable profile (including decode errors) is unknown, not expired.
-+            guard let best = candidates.max(by: { $0.expirationDate < $1.expirationDate }) else { return }
++            guard let best = candidates.max(by: { $0.expirationDate < $1.expirationDate }) else {
++                debugLog("[LC profile evidence] No verified matching profile; status is unknown.")
++                return
++            }
 +            guard LCProfileEvidenceMatching.canUse(bestExpiration: best.expirationDate,
-+                                                   unresolvedExpiration: unresolvedExpiry) else { return }
++                                                   unresolvedExpiration: unresolvedExpiry) else {
++                debugLog("[LC profile evidence] A newer profile could not be evaluated; status is unknown.")
++                return
++            }
 +            guard expectedGeneration == generation, !Task.isCancelled else { return }
 +
 +            let record: [String: Any] = [

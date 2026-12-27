@@ -39,6 +39,7 @@ jobs:
           "$RUNNER_TEMP/profile-matching-test"
           swiftc sidestore-source/SideStore/Core/Profiles/LCProfileMutationLock.swift tests/profile-mutation-lock.swift -o "$RUNNER_TEMP/profile-lock-test"
           timeout 30s "$RUNNER_TEMP/profile-lock-test"
+          python3 tests/test_validate_profile_ipa.py
 
   ios18-diagnostic:
     name: Experimental iOS 18 build (Xcode 26)
@@ -81,6 +82,8 @@ jobs:
         env:
           SIDESTORE_IPA: ${{ github.workspace }}/sidestore-source/SideStore.ipa
         run: sh .github/build_github.sh
+      - name: Validate experimental IPA
+        run: python3 tests/validate-profile-ipa.py 'LiveContainer+SideStore.ipa'
       - name: Upload experimental SideStore IPA
         uses: actions/upload-artifact@v7
         with:
@@ -173,6 +176,8 @@ jobs:
           SIDESTORE_IPA: ${{ github.workspace }}/sidestore-source/SideStore.ipa
         run: |
           sh .github/build_github.sh
+      - name: Validate integrated IPA
+        run: python3 tests/validate-profile-ipa.py 'LiveContainer+SideStore.ipa'
 
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7
