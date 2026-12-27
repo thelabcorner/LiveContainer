@@ -1,0 +1,420 @@
+diff --git a/SideStore/AppBootManager.swift b/SideStore/AppBootManager.swift
+index 67991bce..2ffc439d 100644
+--- a/SideStore/AppBootManager.swift
++++ b/SideStore/AppBootManager.swift
+@@ -142,6 +142,7 @@ public final class AppBootManager {
+ 
+             do {
+                 try await self.startMinimuxer(pairingFile: pf)
++                await LCHostProfileEvidence.shared.scheduleCapture()
+             } catch {
+                 debugLog("[AppBootManager] Failed to start minimuxer: \(error)")
+             }
+diff --git a/SideStore/Core/DeviceApi/MinimuxerWrapper.swift b/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
+index 9dfb2c5d..5136424f 100644
+--- a/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
++++ b/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
+@@ -279,8 +279,15 @@ func installProvisioningProfiles(_ profileData: Data) async throws {
+     debugLog("[SideStore] installProvisioningProfiles(profileData) is no-op on simulator")
+     #else
+     debugLog("[SideStore] installProvisioningProfiles(profileData) invoked")
+-    try await withRemotePairingRetry {
+-        try await minimuxer.core.installProvisioningProfile(profile: profileData)
++    await LCHostProfileEvidence.shared.beginMutation()
++    do {
++        try await withRemotePairingRetry {
++            try await minimuxer.core.installProvisioningProfile(profile: profileData)
++        }
++        await LCHostProfileEvidence.shared.endMutation()
++    } catch {
++        await LCHostProfileEvidence.shared.endMutation()
++        throw error
+     }
+     #endif
+ }
+@@ -291,8 +298,15 @@ func removeProvisioningProfile(_ id: String) async throws {
+     debugLog("[SideStore] removeProvisioningProfile(id) is no-op on simulator")
+     #else
+     debugLog("[SideStore] removeProvisioningProfile(id) invoked")
+-    try await withRemotePairingRetry {
+-        try await minimuxer.core.removeProvisioningProfile(id: id)
++    await LCHostProfileEvidence.shared.beginMutation()
++    do {
++        try await withRemotePairingRetry {
++            try await minimuxer.core.removeProvisioningProfile(id: id)
++        }
++        await LCHostProfileEvidence.shared.endMutation()
++    } catch {
++        await LCHostProfileEvidence.shared.endMutation()
++        throw error
+     }
+     #endif
+ }
+@@ -421,6 +435,13 @@ func safeAttachDebugger(_ pid: UInt32) async throws {
+     try await attachDebugger(pid)
+ }
+ 
++func safeListInstalledProfiles() async throws -> [Data] {
++    try await ensureMinimuxerReady()
++    return try await withRemotePairingRetry {
++        try await minimuxer.core.listProvisioningProfiles()
++    }
++}
++
+ func dumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws -> String {
+     defer { debugLog("[SideStore] dumpProfiles(docsPath) completed") }
+     #if targetEnvironment(simulator)
+diff --git a/SideStore/Core/Profiles/LCHostProfileEvidence.swift b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
+new file mode 100644
+index 00000000..b3759f38
+--- /dev/null
++++ b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
+@@ -0,0 +1,211 @@
++//
++//  LCHostProfileEvidence.swift
++//  SideStore
++//
++//  Records a bounded observation of the profiles installed on this device for
++//  LiveContainer. A failed query is unknown, never evidence of expiration.
++//
++
++import Foundation
++import Darwin
++import Minimuxer
++import SideSign
++
++actor LCHostProfileEvidence {
++    static let shared = LCHostProfileEvidence()
++
++    private var generation: UInt64 = 0
++    private var pending: Task<Void, Never>?
++    private var mutations = 0
++    private var mutationLock: LCProfileMutationLock?
++
++    private var snapshotURL: URL? {
++        guard let rawHome = getenv("LC_HOME_PATH") else {
++            return nil
++        }
++        let home = String(cString: rawHome)
++        guard !home.isEmpty else { return nil }
++        return URL(fileURLWithPath: home, isDirectory: true)
++            .appendingPathComponent("Documents/SideStore/Library/Caches/LCProfileEvidence/observation.plist")
++    }
++
++    private var epochURL: URL? {
++        snapshotURL?.deletingLastPathComponent().appendingPathComponent("LCInstalledProfileEpoch")
++    }
++
++    private func createMutationMarker() {
++        guard let directory = snapshotURL?.deletingLastPathComponent() else { return }
++        do {
++            mutationLock = try LCProfileMutationLock.acquire(in: directory)
++        } catch {
++            debugLog("[LC profile evidence] Could not create mutation marker")
++        }
++    }
++
++    private func hasActiveMutation() -> Bool {
++        guard let directory = snapshotURL?.deletingLastPathComponent() else { return true }
++        return LCProfileMutationLock.hasActive(in: directory)
++    }
++
++    private func advanceEpoch() {
++        guard let epochURL else { return }
++        do {
++            try FileManager.default.createDirectory(at: epochURL.deletingLastPathComponent(),
++                                                    withIntermediateDirectories: true)
++            try Data(UUID().uuidString.utf8).write(to: epochURL, options: .atomic)
++        } catch {
++            debugLog("[LC profile evidence] Could not update profile generation")
++        }
++    }
++
++    // Called before a profile mutation so an earlier observation cannot race it.
++    func invalidate() {
++        generation &+= 1
++        pending?.cancel()
++        pending = nil
++        if let url = snapshotURL {
++            try? FileManager.default.removeItem(at: url)
++        }
++    }
++
++    func beginMutation() {
++        if mutations == 0 { createMutationMarker() }
++        mutations += 1
++        advanceEpoch()
++        invalidate()
++    }
++
++    func endMutation() {
++        guard mutations > 0 else { return }
++        mutations -= 1
++        if mutations == 0 {
++            advanceEpoch()
++            mutationLock?.release()
++            mutationLock = nil
++            scheduleCapture()
++        }
++    }
++
++    // Debounce a burst of profile installations into one device query.
++    func scheduleCapture() {
++        guard snapshotURL != nil, mutations == 0 else { return }
++        invalidate()
++        let expectedGeneration = generation
++        pending = Task {
++            do {
++                try await Task.sleep(nanoseconds: 2_000_000_000)
++            } catch {
++                return
++            }
++            await self.capture(expectedGeneration: expectedGeneration)
++        }
++    }
++
++    func captureNow() async {
++        guard snapshotURL != nil, mutations == 0 else { return }
++        invalidate()
++        await capture(expectedGeneration: generation)
++    }
++
++    private func capture(expectedGeneration: UInt64) async {
++        guard expectedGeneration == generation, mutations == 0, !Task.isCancelled,
++              let snapshotURL, let epochURL else { return }
++
++        do {
++            if !FileManager.default.fileExists(atPath: epochURL.path) { advanceEpoch() }
++            guard !hasActiveMutation() else { return }
++            let epoch = try Data(contentsOf: epochURL)
++            guard !epoch.isEmpty, epoch.count <= 128 else { return }
++            let profileData = try await safeListInstalledProfiles()
++            let deviceUDID = try await fetchUDID()
++            guard expectedGeneration == generation, !Task.isCancelled,
++                  let app = ALTApplication(fileURL: Bundle.Info.activeBundleURL),
++                  let executable = app.executableURL,
++                  let actualCert = CertificateManager.shared.getSigningCertificate(at: Bundle.Info.activeBundleURL)?.data,
++                  let attrs = try? FileManager.default.attributesOfItem(atPath: executable.path),
++                  let fileNumber = attrs[.systemFileNumber] as? NSNumber,
++                  let fileSize = attrs[.size] as? NSNumber,
++                  let modified = attrs[.modificationDate] as? Date else { return }
++
++            let signedEntitlements = app.entitlements
++            guard let signedAppID = signedEntitlements["application-identifier"] as? String,
++                  !signedAppID.isEmpty, !deviceUDID.isEmpty else { return }
++
++            var candidates: [ALTProvisioningProfile] = []
++            var unresolvedExpiry: Date?
++            for data in profileData {
++                // A profile we cannot decode could be a newer compatible one.
++                // Treat the entire observation as unknown rather than skipping it.
++                guard let profile = try? ALTProvisioningProfile(data: data) else {
++                    debugLog("[LC profile evidence] An installed profile could not be decoded; status is unknown.")
++                    return
++                }
++                if let signedTeam = signedEntitlements["com.apple.developer.team-identifier"] as? String,
++                   signedTeam != profile.teamIdentifier { continue }
++                guard profile.creationDate < profile.expirationDate,
++                      profile.creationDate <= Date(),
++                      signedAppID.hasPrefix(profile.teamIdentifier + "."),
++                      let profileAppID = profile.entitlements["application-identifier"] as? String,
++                      LCProfileEvidenceMatching.matchesString(profileAppID, signedAppID, wildcard: true) else { continue }
++                let hasDevice = profile.deviceIDs.contains(where: { $0.caseInsensitiveCompare(deviceUDID) == .orderedSame })
++                if !profile.deviceIDs.isEmpty && !hasDevice { continue }
++                let hasCertificate = profile.certificates.contains(where: { $0.data == actualCert })
++                let hasEntitlements = LCProfileEvidenceMatching.authorizesEntitlements(profile.entitlements, signedEntitlements)
++                if !hasDevice || !hasCertificate || !hasEntitlements {
++                    // Our matcher may not understand every valid Apple profile.
++                    // A potentially applicable newer profile makes expiry uncertain.
++                    if let current = unresolvedExpiry {
++                        unresolvedExpiry = max(current, profile.expirationDate)
++                    } else {
++                        unresolvedExpiry = profile.expirationDate
++                    }
++                    continue
++                }
++                candidates.append(profile)
++            }
++            // No suitable profile (including decode errors) is unknown, not expired.
++            guard let best = candidates.max(by: { $0.expirationDate < $1.expirationDate }) else {
++                debugLog("[LC profile evidence] No verified matching profile; status is unknown.")
++                return
++            }
++            guard LCProfileEvidenceMatching.canUse(bestExpiration: best.expirationDate,
++                                                   unresolvedExpiration: unresolvedExpiry) else {
++                debugLog("[LC profile evidence] A newer profile could not be evaluated; status is unknown.")
++                return
++            }
++            guard expectedGeneration == generation, !Task.isCancelled else { return }
++
++            let record: [String: Any] = [
++                "version": 1,
++                "epoch": epoch,
++                "hostBundlePath": Bundle.Info.activeBundleURL.standardizedFileURL.path,
++                "executableFileNumber": fileNumber,
++                "executableSize": fileSize,
++                "executableModified": modified,
++                "observedAt": Date(),
++                "expirationDate": best.expirationDate,
++                "profileUUID": best.uuid.uuidString
++            ]
++            let data = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
++            try FileManager.default.createDirectory(at: snapshotURL.deletingLastPathComponent(),
++                                                    withIntermediateDirectories: true)
++            guard expectedGeneration == generation, !Task.isCancelled,
++                  !hasActiveMutation(), (try? Data(contentsOf: epochURL)) == epoch else { return }
++            try data.write(to: snapshotURL, options: .atomic)
++        } catch {
++            // Do not turn connectivity, decoding, or storage failures into expiration.
++            debugLog("[LC profile evidence] Could not verify installed profiles: \(error.localizedDescription)")
++        }
++    }
++
++}
++
++// Called through LiveProcess when the launcher needs a fresh observation.
++@objc(LCHostProfileEvidenceBridge)
++final class LCHostProfileEvidenceBridge: NSObject {
++    @objc static func requestCapture() {
++        Task {
++            await LCHostProfileEvidence.shared.captureNow()
++        }
++    }
++}
+diff --git a/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift b/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift
+new file mode 100644
+index 00000000..6d5db75e
+--- /dev/null
++++ b/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift
+@@ -0,0 +1,52 @@
++import Foundation
++import CoreFoundation
++
++// Conservative authorization check: unrecognized or mismatched values remain unknown.
++enum LCProfileEvidenceMatching {
++    static func canUse(bestExpiration: Date, unresolvedExpiration: Date?) -> Bool {
++        guard let unresolvedExpiration else { return true }
++        return unresolvedExpiration <= bestExpiration
++    }
++
++    static func matchesString(_ allowed: String, _ requested: String, wildcard: Bool) -> Bool {
++        if allowed == requested { return true }
++        guard wildcard, allowed.hasSuffix("*") else { return false }
++        return requested.hasPrefix(String(allowed.dropLast()))
++    }
++
++    static func authorizesValue(_ allowed: Any, _ requested: Any, wildcard: Bool) -> Bool {
++        if let a = allowed as? String, let r = requested as? String {
++            return matchesString(a, r, wildcard: wildcard)
++        }
++        if let requestedValues = requested as? [Any], let allowedValues = allowed as? [Any] {
++            return requestedValues.allSatisfy { value in
++                allowedValues.contains { authorizesValue($0, value, wildcard: wildcard) }
++            }
++        }
++        if let requestedMap = requested as? [String: Any], let allowedMap = allowed as? [String: Any] {
++            return requestedMap.allSatisfy { key, value in
++                guard let permitted = allowedMap[key] else { return false }
++                return authorizesValue(permitted, value, wildcard: false)
++            }
++        }
++        if let a = allowed as? NSNumber, let r = requested as? NSNumber {
++            let aIsBool = CFGetTypeID(a) == CFBooleanGetTypeID()
++            let rIsBool = CFGetTypeID(r) == CFBooleanGetTypeID()
++            return aIsBool == rIsBool && a == r
++        }
++        return (allowed as? NSObject)?.isEqual(requested) == true
++    }
++
++    static func authorizesEntitlements(
++        _ allowed: [String: any Sendable], _ requested: [String: any Sendable]
++    ) -> Bool {
++        for (key, value) in requested {
++            // The caller verifies the team against the signed application ID.
++            if key == "com.apple.developer.team-identifier" { continue }
++            let wildcard = key == "application-identifier" || key == "keychain-access-groups"
++            guard let permitted = allowed[key],
++                  authorizesValue(permitted, value, wildcard: wildcard) else { return false }
++        }
++        return true
++    }
++}
+diff --git a/SideStore/Core/Profiles/LCProfileMutationLock.swift b/SideStore/Core/Profiles/LCProfileMutationLock.swift
+new file mode 100644
+index 00000000..1edcfeb2
+--- /dev/null
++++ b/SideStore/Core/Profiles/LCProfileMutationLock.swift
+@@ -0,0 +1,73 @@
++import Foundation
++#if canImport(Darwin)
++import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#endif
++
++// A visible marker is published only after its file lock is held. The lock
++// survives across awaits and the kernel releases it if the writer is killed.
++final class LCProfileMutationLock {
++    private let marker: URL
++    private var descriptor: Int32
++
++    private init(marker: URL, descriptor: Int32) {
++        self.marker = marker
++        self.descriptor = descriptor
++    }
++
++    static func acquire(in directory: URL) throws -> LCProfileMutationLock {
++        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++        let id = UUID().uuidString
++        let pending = directory.appendingPathComponent(".pending-" + id)
++        let marker = directory.appendingPathComponent("mutation-" + id)
++        let fd = open(pending.path, O_CREAT | O_EXCL | O_RDWR, mode_t(0o600))
++        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
++        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
++            let failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
++            close(fd)
++            try? FileManager.default.removeItem(at: pending)
++            throw failure
++        }
++        do {
++            try FileManager.default.moveItem(at: pending, to: marker)
++            return LCProfileMutationLock(marker: marker, descriptor: fd)
++        } catch {
++            close(fd)
++            try? FileManager.default.removeItem(at: pending)
++            throw error
++        }
++    }
++
++    func release() {
++        guard descriptor >= 0 else { return }
++        // Remove the unique marker while holding its lock.
++        try? FileManager.default.removeItem(at: marker)
++        flock(descriptor, LOCK_UN)
++        close(descriptor)
++        descriptor = -1
++    }
++
++    deinit { release() }
++
++    static func hasActive(in directory: URL) -> Bool {
++        guard let files = try? FileManager.default.contentsOfDirectory(
++            at: directory, includingPropertiesForKeys: nil) else { return true }
++        for file in files where file.lastPathComponent.hasPrefix("mutation-") {
++            let fd = open(file.path, O_RDWR)
++            guard fd >= 0 else { return true }
++            if flock(fd, LOCK_EX | LOCK_NB) == 0 {
++                // The marker's owner has finished or crashed. Its name is
++                // unique per lease, so it cannot refer to a subsequent writer.
++                try? FileManager.default.removeItem(at: file)
++                flock(fd, LOCK_UN)
++                close(fd)
++                if !FileManager.default.fileExists(atPath: file.path) { continue }
++            } else {
++                close(fd)
++            }
++            return true
++        }
++        return false
++    }
++}

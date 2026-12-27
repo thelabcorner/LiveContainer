@@ -109,6 +109,7 @@ def main() -> int:
     parser.add_argument("--standard", type=Path, required=True)
     parser.add_argument("--sidestore", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--source-version", help="Expected version for a separately pinned historical source")
     parser.add_argument("--alias", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -116,7 +117,7 @@ def main() -> int:
         sidestore_id, sidestore_version = inspect_ipa(args.sidestore, expect_embedded_sidestore=True)
         if (standard_id, standard_version) != (sidestore_id, sidestore_version):
             raise ValueError("Standard and embedded-SideStore IPA version/identifier differ")
-        inspect_source(args.source, sidestore_id, sidestore_version)
+        inspect_source(args.source, sidestore_id, args.source_version or sidestore_version)
         inspect_alias(args.alias, args.sidestore)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, plistlib.InvalidFileException) as exc:
         print(f"ERROR: release package validation failed: {exc}", file=sys.stderr)

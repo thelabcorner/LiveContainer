@@ -17,6 +17,10 @@
 
 @end
 
+@protocol LCHostProfileEvidenceBridge
++ (void)requestCapture;
+@end
+
 static LiveProcessSideStoreHandler* handler = nil;
 void installSideStoreHooks(void);
 
@@ -65,6 +69,12 @@ void installSideStoreHooks(void);
         return;
     }
     [self performRefreshForRealWithIdentifier:identifier mangledTypeName:mangledTypeName server:handler.server];
+}
+
+- (void)requestProfileEvidence {
+    Class bridge = NSClassFromString(@"LCHostProfileEvidenceBridge");
+    if (![bridge respondsToSelector:@selector(requestCapture)]) return;
+    [(Class<LCHostProfileEvidenceBridge>)bridge requestCapture];
 }
 
 @end

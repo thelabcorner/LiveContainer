@@ -20,6 +20,7 @@ __attribute__((swift_attr("@Sendable")))
 
 @protocol RefreshClient
 - (void)refreshAllAppsWithIdentifier:(NSString*)identifier mangledTypeName:(NSString *)mangledTypeName;
+- (void)requestProfileEvidence;
 @end
 
 @interface LiveProcessSideStoreHandler : NSObject

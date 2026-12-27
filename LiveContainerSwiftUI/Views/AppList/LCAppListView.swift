@@ -38,6 +38,7 @@ struct AppReplaceOption : Hashable {
 
 struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var didAppear = false
+    @State private var profileEvidenceNeedsAttention = false
     // ipa choosing stuff
     @State var choosingIPA = false
     @State var errorShow = false
@@ -72,6 +73,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var isNavigationActive = false
     
     @State private var helpPresent = false
+    @State private var sideTapAppPresent = false
     
     @State private var customSortViewPresent = false
     
@@ -130,6 +132,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         EmptyView()
                 })
                 .hidden()
+
+                if profileEvidenceNeedsAttention {
+                    Button {
+                        LCUtils.openSideStore(delegate: self)
+                    } label: {
+                        Label("lc.sideStore.profileUnknown".loc, systemImage: "exclamationmark.circle")
+                            .font(.footnote)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(.horizontal)
+                }
                 
                 LazyVStack {
                     ForEach(filteredApps, id: \.self) { app in
@@ -235,6 +248,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     if(UserDefaults.sideStoreExist()) {
+                        HStack(spacing: 10) {
                         Button {
                             LCUtils.openSideStore(delegate: self)
                         } label: {
@@ -253,6 +267,20 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             } label: {
                                 Label("lc.appBanner.addToHomeScreen".loc, systemImage: "plus.app")
                             }
+                        }
+                        Button {
+                            sideTapAppPresent = true
+                        } label: {
+                            Image("SideTap")
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: UIFont.preferredFont(forTextStyle: .body).lineHeight,
+                                       height: UIFont.preferredFont(forTextStyle: .body).lineHeight)
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                        }
+                        .accessibilityLabel("SideTap")
+                        .accessibilityHint("Open the SideTap app")
                         }
                     } else {
                         Button("Help", systemImage: "questionmark") {
@@ -404,6 +432,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $helpPresent) {
             LCHelpView(isPresent: $helpPresent)
         }
+        .fullScreenCover(isPresented: $sideTapAppPresent) {
+            SideTapAppView(isPresented: $sideTapAppPresent)
+        }
         .sheet(isPresented: $customSortViewPresent) {
             LCCustomSortView()
         }
@@ -497,6 +528,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
     }
     func onAppear() {
+        LCSharedUtils.scheduleProfileEvidenceProbeIfNeeded()
+        profileEvidenceNeedsAttention = LCSharedUtils.profileEvidenceNeedsAttention()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            profileEvidenceNeedsAttention = LCSharedUtils.profileEvidenceNeedsAttention()
+        }
         for app in sharedModel.apps {
             app.delegate = self
         }
@@ -1240,7 +1277,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     }
                 }
-                if let bundleId, bundleId != "ui"{
+                if bundleId == "builtinSideStore", UserDefaults.sideStoreExist() {
+                    let expiryRedirect = components.queryItems?.contains {
+                        $0.name == "refresh-redirect" && $0.value == "1"
+                    } ?? false
+                    if expiryRedirect && LCSharedUtils.shouldRedirectGuestToSideStore() {
+                        Task {
+                            do { try await LCAppModel.openSideStoreForExpiry(delegate: self) }
+                            catch {
+                                errorInfo = error.localizedDescription
+                                errorShow = true
+                            }
+                        }
+                    } else {
+                        LCUtils.openSideStore(delegate: self, urlStr: urlStr)
+                    }
+                } else if let bundleId, bundleId != "ui" {
                     Task { await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr, forceJIT: forceJIT) }
                 }
             }
