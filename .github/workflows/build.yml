@@ -75,7 +75,15 @@ jobs:
         run: |
           uname -m
           xcodebuild -version
-          brew install ldid
+          # Upstream publishes a native Intel executable; verify its released digest.
+          mkdir -p "$RUNNER_TEMP/profile-tools"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 120 \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 \
+            -o "$RUNNER_TEMP/profile-tools/ldid"
+          echo "d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  $RUNNER_TEMP/profile-tools/ldid" | shasum -a 256 -c -
+          chmod +x "$RUNNER_TEMP/profile-tools/ldid"
+          echo "$RUNNER_TEMP/profile-tools" >> "$GITHUB_PATH"
+          file "$RUNNER_TEMP/profile-tools/ldid"
           sh .github/prepare_dependencies.sh
       - name: Build SideStore
         working-directory: sidestore-source
