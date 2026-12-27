@@ -56,6 +56,10 @@ int main(void) {
     assert(LCProfileEvidenceShouldProbe(false, 0, 0, true, 3600));
     assert(!LCProfileEvidenceShouldProbe(true, 600, 10, false, 0));
     assert(!LCProfileEvidenceShouldProbe(true, 601, 108001, false, 0));
+    assert(!LCProfileEvidenceShouldProbe(true, 86399, 108001, false, 0));
+    assert(LCProfileEvidenceShouldProbe(true, 86400, 108001, false, 0));
+    assert(!LCProfileEvidenceShouldProbe(true, 86400, 108001, true, 3599));
+    assert(LCProfileEvidenceShouldProbe(true, 86400, 108001, true, 3600));
     assert(LCProfileEvidenceShouldProbe(true, 601, 108000, false, 0));
     assert(!LCProfileEvidenceShouldProbe(true, 601, 10, true, 899));
     assert(LCProfileEvidenceShouldProbe(true, 601, 10, true, 900));

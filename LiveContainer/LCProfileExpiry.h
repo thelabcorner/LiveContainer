@@ -77,8 +77,10 @@ static inline bool LCProfileEvidenceShouldProbe(bool hasEvidence, double observa
     bool usable = hasEvidence && isfinite(observationAge) && observationAge >= 0 &&
                   isfinite(secondsRemaining);
     if (usable && observationAge <= 10.0 * 60.0) return false;
-    if (usable && secondsRemaining > 30.0 * 60.0 * 60.0) return false;
-    double retry = usable ? 15.0 * 60.0 : 60.0 * 60.0;
+    if (usable && observationAge < 24.0 * 60.0 * 60.0 &&
+        secondsRemaining > 30.0 * 60.0 * 60.0) return false;
+    double retry = usable && secondsRemaining <= 30.0 * 60.0 * 60.0
+        ? 15.0 * 60.0 : 60.0 * 60.0;
     if (hasAttempt && isfinite(attemptAge) && attemptAge >= 0 && attemptAge < retry) return false;
     return true;
 }
