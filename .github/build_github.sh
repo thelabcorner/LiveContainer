@@ -2,9 +2,17 @@
 set -eu
 
 # copy lc
-wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
-chmod +x dylibify
-brew install ldid
+# Build the pinned upstream tool natively on Intel; the released host binary
+# is not needed on this runner. The app archive is still arm64 iOS.
+if [ "$(uname -m)" = "x86_64" ]; then
+    curl -fsSL https://raw.githubusercontent.com/LiveContainer/dylibify/5daf713df9fb07724510490c88aa8e00061be14a/main.m -o dylibify-main.m
+    xcrun clang dylibify-main.m -framework Foundation -fobjc-arc -o dylibify
+    rm dylibify-main.m
+else
+    wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
+    chmod +x dylibify
+fi
+command -v ldid >/dev/null 2>&1 || brew install ldid
 
 # move lc to working folder
 mv "$archive_path.xcarchive/Products/Applications" Payload
