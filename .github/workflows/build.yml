@@ -42,7 +42,6 @@ jobs:
     name: Experimental iOS 18 build (Xcode 26)
     if: github.ref == 'refs/heads/fix/false-sidestore-expiry-redirect' && github.event_name == 'push'
     continue-on-error: true
-    needs: [profile-policy]
     runs-on: macos-26
     env:
       scheme: LiveContainer
