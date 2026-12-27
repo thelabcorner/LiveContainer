@@ -161,6 +161,7 @@ class RefreshHandler: NSObject, RefreshServer {
             let extensionItem = NSExtensionItem()
             extensionItem.userInfo = [
                 "selected": "builtinSideStore",
+                "lcHomePath": lcHome,
                 "bookmarks": [bookmarkData],
                 "endpoint": listener.endpoint
             ]

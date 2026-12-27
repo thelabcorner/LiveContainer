@@ -66,10 +66,10 @@ index 9dfb2c5d..5136424f 100644
      #if targetEnvironment(simulator)
 diff --git a/SideStore/Core/Profiles/LCHostProfileEvidence.swift b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
 new file mode 100644
-index 00000000..f089073d
+index 00000000..a2fd2981
 --- /dev/null
 +++ b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,202 @@
 +//
 +//  LCHostProfileEvidence.swift
 +//  SideStore
@@ -89,7 +89,7 @@ index 00000000..f089073d
 +    private var generation: UInt64 = 0
 +    private var pending: Task<Void, Never>?
 +    private var mutations = 0
-+    private let mutationName = "mutation-\(getpid())-\(UUID().uuidString)"
++    private var mutationLock: LCProfileMutationLock?
 +
 +    private var snapshotURL: URL? {
 +        guard let rawHome = getenv("LC_HOME_PATH") else {
@@ -105,28 +105,18 @@ index 00000000..f089073d
 +        snapshotURL?.deletingLastPathComponent().appendingPathComponent("LCInstalledProfileEpoch")
 +    }
 +
-+    private var mutationURL: URL? {
-+        snapshotURL?.deletingLastPathComponent().appendingPathComponent(mutationName)
++    private func createMutationMarker() {
++        guard let directory = snapshotURL?.deletingLastPathComponent() else { return }
++        do {
++            mutationLock = try LCProfileMutationLock.acquire(in: directory)
++        } catch {
++            debugLog("[LC profile evidence] Could not create mutation marker")
++        }
 +    }
 +
 +    private func hasActiveMutation() -> Bool {
-+        guard let directory = snapshotURL?.deletingLastPathComponent(),
-+              let files = try? FileManager.default.contentsOfDirectory(
-+                at: directory, includingPropertiesForKeys: nil) else {
-+            return true
-+        }
-+        for file in files where file.lastPathComponent.hasPrefix("mutation-") {
-+            // A killed helper can leave a marker behind. Only remove it when
-+            // the kernel confirms that its process no longer exists.
-+            let pieces = file.lastPathComponent.split(separator: "-", maxSplits: 2)
-+            if pieces.count == 3, let pid = Int32(pieces[1]), pid > 0,
-+               kill(pid, 0) == -1, errno == ESRCH {
-+                try? FileManager.default.removeItem(at: file)
-+                if !FileManager.default.fileExists(atPath: file.path) { continue }
-+            }
-+            return true
-+        }
-+        return false
++        guard let directory = snapshotURL?.deletingLastPathComponent() else { return true }
++        return LCProfileMutationLock.hasActive(in: directory)
 +    }
 +
 +    private func advanceEpoch() {
@@ -151,11 +141,7 @@ index 00000000..f089073d
 +    }
 +
 +    func beginMutation() {
-+        if mutations == 0, let url = mutationURL {
-+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-+                                                    withIntermediateDirectories: true)
-+            try? Data().write(to: url, options: .atomic)
-+        }
++        if mutations == 0 { createMutationMarker() }
 +        mutations += 1
 +        advanceEpoch()
 +        invalidate()
@@ -166,7 +152,8 @@ index 00000000..f089073d
 +        mutations -= 1
 +        if mutations == 0 {
 +            advanceEpoch()
-+            if let mutationURL { try? FileManager.default.removeItem(at: mutationURL) }
++            mutationLock?.release()
++            mutationLock = nil
 +            scheduleCapture()
 +        }
 +    }
@@ -341,5 +328,84 @@ index 00000000..6d5db75e
 +                  authorizesValue(permitted, value, wildcard: wildcard) else { return false }
 +        }
 +        return true
++    }
++}
+diff --git a/SideStore/Core/Profiles/LCProfileMutationLock.swift b/SideStore/Core/Profiles/LCProfileMutationLock.swift
+new file mode 100644
+index 00000000..1edcfeb2
+--- /dev/null
++++ b/SideStore/Core/Profiles/LCProfileMutationLock.swift
+@@ -0,0 +1,73 @@
++import Foundation
++#if canImport(Darwin)
++import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#endif
++
++// A visible marker is published only after its file lock is held. The lock
++// survives across awaits and the kernel releases it if the writer is killed.
++final class LCProfileMutationLock {
++    private let marker: URL
++    private var descriptor: Int32
++
++    private init(marker: URL, descriptor: Int32) {
++        self.marker = marker
++        self.descriptor = descriptor
++    }
++
++    static func acquire(in directory: URL) throws -> LCProfileMutationLock {
++        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++        let id = UUID().uuidString
++        let pending = directory.appendingPathComponent(".pending-" + id)
++        let marker = directory.appendingPathComponent("mutation-" + id)
++        let fd = open(pending.path, O_CREAT | O_EXCL | O_RDWR, mode_t(0o600))
++        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
++        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
++            let failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
++            close(fd)
++            try? FileManager.default.removeItem(at: pending)
++            throw failure
++        }
++        do {
++            try FileManager.default.moveItem(at: pending, to: marker)
++            return LCProfileMutationLock(marker: marker, descriptor: fd)
++        } catch {
++            close(fd)
++            try? FileManager.default.removeItem(at: pending)
++            throw error
++        }
++    }
++
++    func release() {
++        guard descriptor >= 0 else { return }
++        // Remove the unique marker while holding its lock.
++        try? FileManager.default.removeItem(at: marker)
++        flock(descriptor, LOCK_UN)
++        close(descriptor)
++        descriptor = -1
++    }
++
++    deinit { release() }
++
++    static func hasActive(in directory: URL) -> Bool {
++        guard let files = try? FileManager.default.contentsOfDirectory(
++            at: directory, includingPropertiesForKeys: nil) else { return true }
++        for file in files where file.lastPathComponent.hasPrefix("mutation-") {
++            let fd = open(file.path, O_RDWR)
++            guard fd >= 0 else { return true }
++            if flock(fd, LOCK_EX | LOCK_NB) == 0 {
++                // The marker's owner has finished or crashed. Its name is
++                // unique per lease, so it cannot refer to a subsequent writer.
++                try? FileManager.default.removeItem(at: file)
++                flock(fd, LOCK_UN)
++                close(fd)
++                if !FileManager.default.fileExists(atPath: file.path) { continue }
++            } else {
++                close(fd)
++            }
++            return true
++        }
++        return false
 +    }
 +}
