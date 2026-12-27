@@ -66,10 +66,10 @@ index 9dfb2c5d..5136424f 100644
      #if targetEnvironment(simulator)
 diff --git a/SideStore/Core/Profiles/LCHostProfileEvidence.swift b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
 new file mode 100644
-index 00000000..c9f039f7
+index 00000000..f089073d
 --- /dev/null
 +++ b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,215 @@
 +//
 +//  LCHostProfileEvidence.swift
 +//  SideStore
@@ -217,6 +217,7 @@ index 00000000..c9f039f7
 +                  !signedAppID.isEmpty, !deviceUDID.isEmpty else { return }
 +
 +            var candidates: [ALTProvisioningProfile] = []
++            var unresolvedExpiry: Date?
 +            for data in profileData {
 +                // A profile we cannot decode could be a newer compatible one.
 +                // Treat the entire observation as unknown rather than skipping it.
@@ -225,17 +226,30 @@ index 00000000..c9f039f7
 +                   signedTeam != profile.teamIdentifier { continue }
 +                guard profile.creationDate < profile.expirationDate,
 +                      profile.creationDate <= Date(),
-+                      profile.deviceIDs.contains(where: { $0.caseInsensitiveCompare(deviceUDID) == .orderedSame }),
-+                      profile.certificates.contains(where: { $0.data == actualCert }),
 +                      signedAppID.hasPrefix(profile.teamIdentifier + "."),
 +                      let profileAppID = profile.entitlements["application-identifier"] as? String,
-+                      LCProfileEvidenceMatching.matchesString(profileAppID, signedAppID, wildcard: true),
-+                      LCProfileEvidenceMatching.authorizesEntitlements(profile.entitlements, signedEntitlements) else { continue }
++                      LCProfileEvidenceMatching.matchesString(profileAppID, signedAppID, wildcard: true) else { continue }
++                let hasDevice = profile.deviceIDs.contains(where: { $0.caseInsensitiveCompare(deviceUDID) == .orderedSame })
++                if !profile.deviceIDs.isEmpty && !hasDevice { continue }
++                let hasCertificate = profile.certificates.contains(where: { $0.data == actualCert })
++                let hasEntitlements = LCProfileEvidenceMatching.authorizesEntitlements(profile.entitlements, signedEntitlements)
++                if !hasDevice || !hasCertificate || !hasEntitlements {
++                    // Our matcher may not understand every valid Apple profile.
++                    // A potentially applicable newer profile makes expiry uncertain.
++                    if let current = unresolvedExpiry {
++                        unresolvedExpiry = max(current, profile.expirationDate)
++                    } else {
++                        unresolvedExpiry = profile.expirationDate
++                    }
++                    continue
++                }
 +                candidates.append(profile)
 +            }
 +            // No suitable profile (including decode errors) is unknown, not expired.
-+            guard let best = candidates.max(by: { $0.expirationDate < $1.expirationDate }),
-+                  expectedGeneration == generation, !Task.isCancelled else { return }
++            guard let best = candidates.max(by: { $0.expirationDate < $1.expirationDate }) else { return }
++            guard LCProfileEvidenceMatching.canUse(bestExpiration: best.expirationDate,
++                                                   unresolvedExpiration: unresolvedExpiry) else { return }
++            guard expectedGeneration == generation, !Task.isCancelled else { return }
 +
 +            let record: [String: Any] = [
 +                "version": 1,
@@ -273,15 +287,20 @@ index 00000000..c9f039f7
 +}
 diff --git a/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift b/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift
 new file mode 100644
-index 00000000..a2e6e8ca
+index 00000000..6d5db75e
 --- /dev/null
 +++ b/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,52 @@
 +import Foundation
 +import CoreFoundation
 +
 +// Conservative authorization check: unrecognized or mismatched values remain unknown.
 +enum LCProfileEvidenceMatching {
++    static func canUse(bestExpiration: Date, unresolvedExpiration: Date?) -> Bool {
++        guard let unresolvedExpiration else { return true }
++        return unresolvedExpiration <= bestExpiration
++    }
++
 +    static func matchesString(_ allowed: String, _ requested: String, wildcard: Bool) -> Bool {
 +        if allowed == requested { return true }
 +        guard wildcard, allowed.hasSuffix("*") else { return false }

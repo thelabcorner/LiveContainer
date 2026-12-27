@@ -13,6 +13,11 @@ struct ProfileEvidenceMatchingTests {
         expect(LCProfileEvidenceMatching.authorizesValue(true, true, wildcard: false))
         expect(LCProfileEvidenceMatching.authorizesValue(["nested": ["allowed"]], ["nested": ["allowed"]], wildcard: false))
         expect(!LCProfileEvidenceMatching.authorizesValue(["nested": ["allowed"]], ["nested": ["denied"]], wildcard: false))
+        let earlier = Date(timeIntervalSince1970: 100)
+        let later = Date(timeIntervalSince1970: 200)
+        expect(LCProfileEvidenceMatching.canUse(bestExpiration: earlier, unresolvedExpiration: nil))
+        expect(LCProfileEvidenceMatching.canUse(bestExpiration: later, unresolvedExpiration: earlier))
+        expect(!LCProfileEvidenceMatching.canUse(bestExpiration: earlier, unresolvedExpiration: later))
 
         let allowed: [String: any Sendable] = [
             "application-identifier": "TEAM.*",
