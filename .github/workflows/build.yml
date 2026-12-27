@@ -13,7 +13,7 @@ on:
 jobs:
   profile-policy:
     name: Profile evidence policy and patches
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -28,11 +28,15 @@ jobs:
         run: |
           git -C sidestore-source apply --check "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
           git -C sidestore-source/Dependencies/minimuxer apply --check "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
+          git -C sidestore-source apply "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
+          git -C sidestore-source/Dependencies/minimuxer apply "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
       - name: Test redirect and retry policy
         run: |
           cc -std=c11 -Wall -Wextra -Werror tests/profile-expiry.c -o "$RUNNER_TEMP/profile-expiry-test"
           "$RUNNER_TEMP/profile-expiry-test"
           sh -n .github/build_github.sh
+          swiftc sidestore-source/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift tests/profile-evidence-matching.swift -o "$RUNNER_TEMP/profile-matching-test"
+          "$RUNNER_TEMP/profile-matching-test"
 
   build:
     name: Build using xcodebuild command

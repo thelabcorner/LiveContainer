@@ -66,10 +66,10 @@ index 9dfb2c5d..5136424f 100644
      #if targetEnvironment(simulator)
 diff --git a/SideStore/Core/Profiles/LCHostProfileEvidence.swift b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
 new file mode 100644
-index 00000000..7f18b1e8
+index 00000000..c9f039f7
 --- /dev/null
 +++ b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,201 @@
 +//
 +//  LCHostProfileEvidence.swift
 +//  SideStore
@@ -221,13 +221,16 @@ index 00000000..7f18b1e8
 +                // A profile we cannot decode could be a newer compatible one.
 +                // Treat the entire observation as unknown rather than skipping it.
 +                guard let profile = try? ALTProvisioningProfile(data: data) else { return }
++                if let signedTeam = signedEntitlements["com.apple.developer.team-identifier"] as? String,
++                   signedTeam != profile.teamIdentifier { continue }
 +                guard profile.creationDate < profile.expirationDate,
 +                      profile.creationDate <= Date(),
 +                      profile.deviceIDs.contains(where: { $0.caseInsensitiveCompare(deviceUDID) == .orderedSame }),
 +                      profile.certificates.contains(where: { $0.data == actualCert }),
++                      signedAppID.hasPrefix(profile.teamIdentifier + "."),
 +                      let profileAppID = profile.entitlements["application-identifier"] as? String,
-+                      Self.authorizes(profileAppID, signedAppID),
-+                      Self.authorizesEntitlements(profile.entitlements, signedEntitlements) else { continue }
++                      LCProfileEvidenceMatching.matchesString(profileAppID, signedAppID, wildcard: true),
++                      LCProfileEvidenceMatching.authorizesEntitlements(profile.entitlements, signedEntitlements) else { continue }
 +                candidates.append(profile)
 +            }
 +            // No suitable profile (including decode errors) is unknown, not expired.
@@ -257,40 +260,6 @@ index 00000000..7f18b1e8
 +        }
 +    }
 +
-+    private static func authorizes(_ allowed: String, _ requested: String) -> Bool {
-+        if allowed == requested { return true }
-+        guard allowed.hasSuffix("*") else { return false }
-+        return requested.hasPrefix(String(allowed.dropLast()))
-+    }
-+
-+    private static func authorizesValue(_ allowed: Any, _ requested: Any) -> Bool {
-+        if let a = allowed as? String, let r = requested as? String {
-+            return authorizes(a, r)
-+        }
-+        if let requestedValues = requested as? [Any], let allowedValues = allowed as? [Any] {
-+            return requestedValues.allSatisfy { requestedValue in
-+                allowedValues.contains { authorizesValue($0, requestedValue) }
-+            }
-+        }
-+        if let requestedMap = requested as? [String: Any], let allowedMap = allowed as? [String: Any] {
-+            return requestedMap.allSatisfy { key, value in
-+                guard let permitted = allowedMap[key] else { return false }
-+                return authorizesValue(permitted, value)
-+            }
-+        }
-+        return (allowed as? NSObject)?.isEqual(requested) == true
-+    }
-+
-+    private static func authorizesEntitlements(
-+        _ allowed: [String: any Sendable], _ requested: [String: any Sendable]
-+    ) -> Bool {
-+        for (key, value) in requested {
-+            // Team ID is independently checked through the application-identifier.
-+            if key == "com.apple.developer.team-identifier" { continue }
-+            guard let permitted = allowed[key], authorizesValue(permitted, value) else { return false }
-+        }
-+        return true
-+    }
 +}
 +
 +// Called through LiveProcess when the launcher needs a fresh observation.
@@ -300,5 +269,58 @@ index 00000000..7f18b1e8
 +        Task {
 +            await LCHostProfileEvidence.shared.captureNow()
 +        }
++    }
++}
+diff --git a/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift b/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift
+new file mode 100644
+index 00000000..a2e6e8ca
+--- /dev/null
++++ b/SideStore/Core/Profiles/LCProfileEvidenceMatching.swift
+@@ -0,0 +1,47 @@
++import Foundation
++import CoreFoundation
++
++// Conservative authorization check: unrecognized or mismatched values remain unknown.
++enum LCProfileEvidenceMatching {
++    static func matchesString(_ allowed: String, _ requested: String, wildcard: Bool) -> Bool {
++        if allowed == requested { return true }
++        guard wildcard, allowed.hasSuffix("*") else { return false }
++        return requested.hasPrefix(String(allowed.dropLast()))
++    }
++
++    static func authorizesValue(_ allowed: Any, _ requested: Any, wildcard: Bool) -> Bool {
++        if let a = allowed as? String, let r = requested as? String {
++            return matchesString(a, r, wildcard: wildcard)
++        }
++        if let requestedValues = requested as? [Any], let allowedValues = allowed as? [Any] {
++            return requestedValues.allSatisfy { value in
++                allowedValues.contains { authorizesValue($0, value, wildcard: wildcard) }
++            }
++        }
++        if let requestedMap = requested as? [String: Any], let allowedMap = allowed as? [String: Any] {
++            return requestedMap.allSatisfy { key, value in
++                guard let permitted = allowedMap[key] else { return false }
++                return authorizesValue(permitted, value, wildcard: false)
++            }
++        }
++        if let a = allowed as? NSNumber, let r = requested as? NSNumber {
++            let aIsBool = CFGetTypeID(a) == CFBooleanGetTypeID()
++            let rIsBool = CFGetTypeID(r) == CFBooleanGetTypeID()
++            return aIsBool == rIsBool && a == r
++        }
++        return (allowed as? NSObject)?.isEqual(requested) == true
++    }
++
++    static func authorizesEntitlements(
++        _ allowed: [String: any Sendable], _ requested: [String: any Sendable]
++    ) -> Bool {
++        for (key, value) in requested {
++            // The caller verifies the team against the signed application ID.
++            if key == "com.apple.developer.team-identifier" { continue }
++            let wildcard = key == "application-identifier" || key == "keychain-access-groups"
++            guard let permitted = allowed[key],
++                  authorizesValue(permitted, value, wildcard: wildcard) else { return false }
++        }
++        return true
 +    }
 +}
