@@ -1,4 +1,5 @@
 #import "LCSharedUtils.h"
+#import "LCProfileExpiry.h"
 #import "FoundationPrivate.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
@@ -10,6 +11,9 @@ extern NSBundle *lcMainBundle;
 
 NSString* FBSOpenApplicationOptionKeyActivateAsClassic = @"__ActivateAsClassic";
 NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
+
+static NSString *const LCSideStoreRefreshRedirectDateKey = @"LCSideStoreRefreshRedirectDate";
+static BOOL LCSideStoreRefreshNoticePending;
 
 @implementation LCSharedUtils
 
@@ -121,6 +125,140 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 + (NSString *)certificatePassword {
     NSUserDefaults* nud = NSUserDefaults.lcSharedDefaults ?: NSUserDefaults.standardUserDefaults;
     return [nud objectForKey:@"LCCertificatePassword"];
+}
+
++ (NSDictionary *)installedProfileEvidence {
+    if (!NSUserDefaults.sideStoreExist) return nil;
+
+    // SideStore queries the device's installed profiles. The embedded profile is
+    // an install-time snapshot and is not refreshed by profile-only installs.
+    const char *home = getenv("LC_HOME_PATH");
+    if (!home || !*home) return nil;
+    NSString *directory = [[NSString stringWithUTF8String:home]
+        stringByAppendingPathComponent:@"Documents/SideStore/Library/Caches/LCProfileEvidence"];
+    NSArray<NSString *> *entries = [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil];
+    if (!entries || entries.count > 1024) return nil;
+    for (NSString *entry in entries) {
+        if ([entry hasPrefix:@"mutation-"]) return nil;
+    }
+    NSString *path = [directory stringByAppendingPathComponent:@"observation.plist"];
+    NSDictionary *fileInfo = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    if (!fileInfo || [fileInfo fileSize] > 64 * 1024) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:path options:0 error:nil];
+    id parsed = data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil] : nil;
+    if (![parsed isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *record = parsed;
+    if (![record[@"version"] isKindOfClass:NSNumber.class] || [record[@"version"] integerValue] != 1) return nil;
+    NSString *epochPath = [[path stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"LCInstalledProfileEpoch"];
+    NSDictionary *epochInfo = [NSFileManager.defaultManager attributesOfItemAtPath:epochPath error:nil];
+    if (!epochInfo || [epochInfo fileSize] == 0 || [epochInfo fileSize] > 128 ||
+        ![record[@"epoch"] isKindOfClass:NSData.class]) return nil;
+    NSData *epoch = [NSData dataWithContentsOfFile:epochPath options:0 error:nil];
+    if (!epoch || ![record[@"epoch"] isEqual:epoch]) return nil;
+
+    NSURL *hostURL = lcMainBundle.bundleURL;
+    if (NSUserDefaults.isLiveProcess) hostURL = hostURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+    NSBundle *host = [NSBundle bundleWithURL:hostURL];
+    if (![record[@"hostBundlePath"] isKindOfClass:NSString.class] ||
+        ![record[@"hostBundlePath"] isEqual:hostURL.URLByStandardizingPath.path] || !host.executablePath) return nil;
+    NSDictionary *actual = [NSFileManager.defaultManager attributesOfItemAtPath:host.executablePath error:nil];
+    if (!actual || ![record[@"executableFileNumber"] isKindOfClass:NSNumber.class] ||
+        ![record[@"executableSize"] isKindOfClass:NSNumber.class] ||
+        ![record[@"executableModified"] isKindOfClass:NSDate.class] ||
+        ![record[@"executableFileNumber"] isEqual:actual[NSFileSystemFileNumber]] ||
+        ![record[@"executableSize"] isEqual:actual[NSFileSize]] ||
+        ![record[@"executableModified"] isEqual:actual[NSFileModificationDate]]) return nil;
+
+    NSDate *observed = [record[@"observedAt"] isKindOfClass:NSDate.class] ? record[@"observedAt"] : nil;
+    NSDate *expires = [record[@"expirationDate"] isKindOfClass:NSDate.class] ? record[@"expirationDate"] : nil;
+    if (!observed || !expires) return nil;
+    return record;
+}
+
++ (BOOL)profileEvidenceRequiresRefresh {
+    NSDictionary *record = [self installedProfileEvidence];
+    NSDate *observed = record[@"observedAt"];
+    NSDate *expires = record[@"expirationDate"];
+    if (!observed || !expires) return NO;
+    return LCProfileEvidenceNeedsRedirect(-observed.timeIntervalSinceNow, expires.timeIntervalSinceNow);
+}
+
++ (NSString *)profileRedirectCooldownKey {
+    NSURL *hostURL = lcMainBundle.bundleURL;
+    if (NSUserDefaults.isLiveProcess) hostURL = hostURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+    NSString *identifier = [NSBundle bundleWithURL:hostURL].bundleIdentifier ?: hostURL.path;
+    return identifier ? [@"LCSideStoreRefreshRedirectLastDate." stringByAppendingString:identifier] : nil;
+}
+
++ (BOOL)shouldRedirectGuestToSideStore {
+    if (![self profileEvidenceRequiresRefresh]) return NO;
+    NSString *key = [self profileRedirectCooldownKey];
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults ?: lcUserDefaults;
+    if (!key || !defaults) return NO;
+    id last = [defaults objectForKey:key];
+    BOOL hasRedirect = [last isKindOfClass:NSDate.class];
+    return LCProfileRedirectCooldownElapsed(hasRedirect, hasRedirect ? -[last timeIntervalSinceNow] : 0);
+}
+
++ (void)scheduleProfileEvidenceProbeIfNeeded {
+    if (!NSUserDefaults.sideStoreExist || NSUserDefaults.isLiveProcess) return;
+    NSDictionary *record = [self installedProfileEvidence];
+    NSDate *observed = record[@"observedAt"];
+    NSDate *expires = record[@"expirationDate"];
+    NSDate *lastAttempt = [lcUserDefaults objectForKey:@"LCProfileEvidenceProbeAttempt"];
+    BOOL hasAttempt = [lastAttempt isKindOfClass:NSDate.class];
+    if (!LCProfileEvidenceShouldProbe(observed && expires,
+                                      observed ? -observed.timeIntervalSinceNow : 0,
+                                      expires ? expires.timeIntervalSinceNow : 0,
+                                      hasAttempt, hasAttempt ? -lastAttempt.timeIntervalSinceNow : 0)) return;
+    Class probe = NSClassFromString(@"LCSideStoreProfileProbe");
+    SEL selector = NSSelectorFromString(@"schedule");
+    if (![probe respondsToSelector:selector]) return;
+    [lcUserDefaults setObject:NSDate.date forKey:@"LCProfileEvidenceProbeAttempt"];
+    ((void (*)(id, SEL))[probe methodForSelector:selector])(probe, selector);
+}
+
++ (BOOL)profileEvidenceNeedsAttention {
+    if (!NSUserDefaults.sideStoreExist) return NO;
+    NSDictionary *record = [self installedProfileEvidence];
+    NSDate *observed = record[@"observedAt"];
+    NSDate *expires = record[@"expirationDate"];
+    id attempt = [lcUserDefaults objectForKey:@"LCProfileEvidenceProbeAttempt"];
+    BOOL hasAttempt = [attempt isKindOfClass:NSDate.class];
+    return LCProfileEvidenceNeedsAttention(observed && expires,
+                                           observed ? -observed.timeIntervalSinceNow : 0,
+                                           expires ? expires.timeIntervalSinceNow : 0,
+                                           hasAttempt, hasAttempt ? -[attempt timeIntervalSinceNow] : 0);
+}
+
++ (void)markSideStoreRefreshRedirect {
+    [lcUserDefaults setObject:NSDate.date forKey:LCSideStoreRefreshRedirectDateKey];
+    NSString *key = [self profileRedirectCooldownKey];
+    if (key) [(NSUserDefaults.lcSharedDefaults ?: lcUserDefaults) setObject:NSDate.date forKey:key];
+}
+
++ (void)resolveSideStoreRefreshNotice:(BOOL)launchingSideStore {
+    id requestedAt = [lcUserDefaults objectForKey:LCSideStoreRefreshRedirectDateKey];
+    [lcUserDefaults removeObjectForKey:LCSideStoreRefreshRedirectDateKey];
+    LCSideStoreRefreshNoticePending = launchingSideStore &&
+        [requestedAt isKindOfClass:NSDate.class] &&
+        LCProfileNoticeIsFresh(-[requestedAt timeIntervalSinceNow]) &&
+        [self profileEvidenceRequiresRefresh];
+}
+
+// A launch shortcut can arrive while the foreground SideStore is already open.
++ (void)requestSideStoreRefreshNotice {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![self profileEvidenceRequiresRefresh]) return;
+        LCSideStoreRefreshNoticePending = YES;
+        [NSNotificationCenter.defaultCenter postNotificationName:@"LCSideStoreRefreshNotice" object:nil];
+    });
+}
+
++ (BOOL)takeSideStoreRefreshNotice {
+    BOOL pending = LCSideStoreRefreshNoticePending;
+    LCSideStoreRefreshNoticePending = NO;
+    return pending;
 }
 
 + (BOOL)launchToGuestAppWithClassicMode:(NSUInteger)classicMode {

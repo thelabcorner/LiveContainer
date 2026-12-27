@@ -1,6 +1,30 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "lc.sideStore.profileUnknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Signing status couldn't be verified yet. Connect your SideStore VPN, then open SideStore to check." } }
+      }
+    },
+    "lc.sideStore.refreshNotice.body" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "LiveContainer needs a signing refresh. In My Apps, tap Refresh All, then reopen your app." } }
+      }
+    },
+    "lc.sideStore.refreshNotice.dismiss" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Dismiss banner" } }
+      }
+    },
+    "lc.sideStore.refreshNotice.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Opened SideStore" } }
+      }
+    },
     "lc.appBanner.addToHomeScreen" : {
       "extractionState" : "manual",
       "localizations" : {

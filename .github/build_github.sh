@@ -1,7 +1,18 @@
+#!/bin/sh
+set -eu
+
 # copy lc
-wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
-chmod +x dylibify
-brew install ldid
+# Build the pinned upstream tool natively on Intel; the released host binary
+# is not needed on this runner. The app archive is still arm64 iOS.
+if [ "$(uname -m)" = "x86_64" ]; then
+    curl -fsSL https://raw.githubusercontent.com/LiveContainer/dylibify/5daf713df9fb07724510490c88aa8e00061be14a/main.m -o dylibify-main.m
+    xcrun clang dylibify-main.m -framework Foundation -fobjc-arc -o dylibify
+    rm dylibify-main.m
+else
+    wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
+    chmod +x dylibify
+fi
+command -v ldid >/dev/null 2>&1 || brew install ldid
 
 # move lc to working folder
 mv "$archive_path.xcarchive/Products/Applications" Payload
@@ -39,10 +50,16 @@ mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Key string LCOpenSideStore" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:DefaultValue bool false" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 
-# download SideStore
+# Only embed the single pinned SideStore build with both auth and profile patches.
+if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
+  echo "Patched SideStore must be built by GitHub Actions" >&2
+  exit 1
+fi
 cd tmp
-wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa
-unzip SideStore.ipa
+: "${SIDESTORE_IPA:?SIDESTORE_IPA must point to the patched SideStore IPA}"
+test -f "$SIDESTORE_IPA" || exit 1
+cp "$SIDESTORE_IPA" SideStore.ipa
+unzip -q SideStore.ipa || exit 1
 cd ..
 
 # SideStore
@@ -67,8 +84,8 @@ mv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/PlugIns/AltWidg
 mv ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/AltWidgetExtension ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension
 
 # Sign
-rm -r .zsign_cache
-find payloadlc/Payload -type d -name "_CodeSignature" -exec rm -r {} +
+rm -rf .zsign_cache
+find Payload -type d -name "_CodeSignature" -prune -exec rm -r {} +
 
 ldid -S.github/sidelc/LiveWidgetExtension_adhoc.xml ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension
 
