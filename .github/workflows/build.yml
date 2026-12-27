@@ -11,8 +11,32 @@ on:
         required: false
 
 jobs:
+  profile-policy:
+    name: Profile evidence policy and patches
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Checkout pinned SideStore source
+        uses: actions/checkout@v6
+        with:
+          repository: LiveContainer/SideStore
+          ref: 6c257acf15ef95a47759aaf4ff73819d5305d03a
+          path: sidestore-source
+          submodules: recursive
+      - name: Validate integration patches
+        run: |
+          git -C sidestore-source apply --check "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
+          git -C sidestore-source/Dependencies/minimuxer apply --check "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
+      - name: Test redirect and retry policy
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/profile-expiry.c -o "$RUNNER_TEMP/profile-expiry-test"
+          "$RUNNER_TEMP/profile-expiry-test"
+          sh -n .github/build_github.sh
+
   build:
     name: Build using xcodebuild command
+    needs: [profile-policy]
     runs-on: xcode-27
     env:
       scheme: LiveContainer

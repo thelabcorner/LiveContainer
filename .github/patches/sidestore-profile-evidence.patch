@@ -66,10 +66,10 @@ index 9dfb2c5d..5136424f 100644
      #if targetEnvironment(simulator)
 diff --git a/SideStore/Core/Profiles/LCHostProfileEvidence.swift b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
 new file mode 100644
-index 00000000..3ce53b8c
+index 00000000..7f18b1e8
 --- /dev/null
 +++ b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,232 @@
 +//
 +//  LCHostProfileEvidence.swift
 +//  SideStore
@@ -89,6 +89,7 @@ index 00000000..3ce53b8c
 +    private var generation: UInt64 = 0
 +    private var pending: Task<Void, Never>?
 +    private var mutations = 0
++    private let mutationName = "mutation-\(getpid())-\(UUID().uuidString)"
 +
 +    private var snapshotURL: URL? {
 +        guard let rawHome = getenv("LC_HOME_PATH") else {
@@ -97,11 +98,35 @@ index 00000000..3ce53b8c
 +        let home = String(cString: rawHome)
 +        guard !home.isEmpty else { return nil }
 +        return URL(fileURLWithPath: home, isDirectory: true)
-+            .appendingPathComponent("Documents/SideStore/Library/Caches/LCInstalledProfileEvidence.plist")
++            .appendingPathComponent("Documents/SideStore/Library/Caches/LCProfileEvidence/observation.plist")
 +    }
 +
 +    private var epochURL: URL? {
 +        snapshotURL?.deletingLastPathComponent().appendingPathComponent("LCInstalledProfileEpoch")
++    }
++
++    private var mutationURL: URL? {
++        snapshotURL?.deletingLastPathComponent().appendingPathComponent(mutationName)
++    }
++
++    private func hasActiveMutation() -> Bool {
++        guard let directory = snapshotURL?.deletingLastPathComponent(),
++              let files = try? FileManager.default.contentsOfDirectory(
++                at: directory, includingPropertiesForKeys: nil) else {
++            return true
++        }
++        for file in files where file.lastPathComponent.hasPrefix("mutation-") {
++            // A killed helper can leave a marker behind. Only remove it when
++            // the kernel confirms that its process no longer exists.
++            let pieces = file.lastPathComponent.split(separator: "-", maxSplits: 2)
++            if pieces.count == 3, let pid = Int32(pieces[1]), pid > 0,
++               kill(pid, 0) == -1, errno == ESRCH {
++                try? FileManager.default.removeItem(at: file)
++                if !FileManager.default.fileExists(atPath: file.path) { continue }
++            }
++            return true
++        }
++        return false
 +    }
 +
 +    private func advanceEpoch() {
@@ -126,6 +151,11 @@ index 00000000..3ce53b8c
 +    }
 +
 +    func beginMutation() {
++        if mutations == 0, let url = mutationURL {
++            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
++                                                    withIntermediateDirectories: true)
++            try? Data().write(to: url, options: .atomic)
++        }
 +        mutations += 1
 +        advanceEpoch()
 +        invalidate()
@@ -134,15 +164,18 @@ index 00000000..3ce53b8c
 +    func endMutation() {
 +        guard mutations > 0 else { return }
 +        mutations -= 1
-+        if mutations == 0 { scheduleCapture() }
++        if mutations == 0 {
++            advanceEpoch()
++            if let mutationURL { try? FileManager.default.removeItem(at: mutationURL) }
++            scheduleCapture()
++        }
 +    }
 +
 +    // Debounce a burst of profile installations into one device query.
 +    func scheduleCapture() {
 +        guard snapshotURL != nil, mutations == 0 else { return }
-+        generation &+= 1
++        invalidate()
 +        let expectedGeneration = generation
-+        pending?.cancel()
 +        pending = Task {
 +            do {
 +                try await Task.sleep(nanoseconds: 2_000_000_000)
@@ -155,8 +188,7 @@ index 00000000..3ce53b8c
 +
 +    func captureNow() async {
 +        guard snapshotURL != nil, mutations == 0 else { return }
-+        generation &+= 1
-+        pending?.cancel()
++        invalidate()
 +        await capture(expectedGeneration: generation)
 +    }
 +
@@ -166,6 +198,7 @@ index 00000000..3ce53b8c
 +
 +        do {
 +            if !FileManager.default.fileExists(atPath: epochURL.path) { advanceEpoch() }
++            guard !hasActiveMutation() else { return }
 +            let epoch = try Data(contentsOf: epochURL)
 +            guard !epoch.isEmpty, epoch.count <= 128 else { return }
 +            let profileData = try await safeListInstalledProfiles()
@@ -216,7 +249,7 @@ index 00000000..3ce53b8c
 +            try FileManager.default.createDirectory(at: snapshotURL.deletingLastPathComponent(),
 +                                                    withIntermediateDirectories: true)
 +            guard expectedGeneration == generation, !Task.isCancelled,
-+                  (try? Data(contentsOf: epochURL)) == epoch else { return }
++                  !hasActiveMutation(), (try? Data(contentsOf: epochURL)) == epoch else { return }
 +            try data.write(to: snapshotURL, options: .atomic)
 +        } catch {
 +            // Do not turn connectivity, decoding, or storage failures into expiration.

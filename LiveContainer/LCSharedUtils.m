@@ -134,8 +134,14 @@ static BOOL LCSideStoreRefreshNoticePending;
     // an install-time snapshot and is not refreshed by profile-only installs.
     const char *home = getenv("LC_HOME_PATH");
     if (!home || !*home) return nil;
-    NSString *path = [[NSString stringWithUTF8String:home]
-        stringByAppendingPathComponent:@"Documents/SideStore/Library/Caches/LCInstalledProfileEvidence.plist"];
+    NSString *directory = [[NSString stringWithUTF8String:home]
+        stringByAppendingPathComponent:@"Documents/SideStore/Library/Caches/LCProfileEvidence"];
+    NSArray<NSString *> *entries = [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil];
+    if (!entries || entries.count > 1024) return nil;
+    for (NSString *entry in entries) {
+        if ([entry hasPrefix:@"mutation-"]) return nil;
+    }
+    NSString *path = [directory stringByAppendingPathComponent:@"observation.plist"];
     NSDictionary *fileInfo = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if (!fileInfo || [fileInfo fileSize] > 64 * 1024) return nil;
     NSData *data = [NSData dataWithContentsOfFile:path options:0 error:nil];
