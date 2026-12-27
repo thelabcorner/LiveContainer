@@ -6,6 +6,7 @@
 + (NSURL*) appGroupPath;
 + (NSString *)certificatePassword;
 + (BOOL)shouldRedirectGuestToSideStore;
++ (void)scheduleProfileEvidenceProbeIfNeeded;
 + (void)markSideStoreRefreshRedirect;
 + (void)resolveSideStoreRefreshNotice:(BOOL)launchingSideStore;
 + (void)requestSideStoreRefreshNotice;

@@ -67,6 +67,19 @@ public struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Pr
 }
 
 
+@objc(LCSideStoreProfileProbe)
+final class LCSideStoreProfileProbe: NSObject {
+    @objc static func schedule() {
+        Task {
+            do {
+                try await RefreshHandler.shared.requestProfileEvidence()
+            } catch {
+                NSLog("[LC profile evidence] Could not start verification: %@", error.localizedDescription)
+            }
+        }
+    }
+}
+
 class RefreshHandler: NSObject, RefreshServer {
     var c: UnsafeContinuation<(), any Error>? = nil
     var launchContinuation: UnsafeContinuation<(), any Error>? = nil
@@ -75,6 +88,11 @@ class RefreshHandler: NSObject, RefreshServer {
     var sideStorePid: Int32 = 0
     var client: RefreshClient? = nil
     var ext: NSExtension? = nil
+    private let launchLock = NSLock()
+    private var sharedLaunch: (id: UUID, task: Task<Void, Error>)?
+    private var launchReady = false
+    private var launchGeneration = UUID()
+    private var launchFailure: NSError?
     
     static var shared = RefreshHandler()
     
@@ -87,7 +105,37 @@ class RefreshHandler: NSObject, RefreshServer {
         if c != nil {
             throw NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Another refresh task is in progress."])
         }
-        
+
+        try await ensureSideStoreRunning()
+        try await withUnsafeThrowingContinuation { c in
+            self.c = c
+            guard let client = self.client else {
+                self.c = nil
+                c.resume(throwing: NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Built-in SideStore did not establish its connection."]))
+                return
+            }
+            client.refreshAllApps(withIdentifier: identifier, mangledTypeName: mangledName)
+        }
+    }
+
+    private func ensureSideStoreRunning() async throws {
+        let launch = launchLock.withLock { () -> (id: UUID, task: Task<Void, Error>) in
+            if let sharedLaunch { return sharedLaunch }
+            let id = UUID()
+            let task = Task { try await self.launchSideStoreIfNeeded() }
+            let launch = (id: id, task: task)
+            sharedLaunch = launch
+            return launch
+        }
+        defer {
+            launchLock.withLock {
+                if sharedLaunch?.id == launch.id { sharedLaunch = nil }
+            }
+        }
+        try await launch.task.value
+    }
+
+    private func launchSideStoreIfNeeded() async throws {
         if listener == nil {
             guard let listener = startAnonymousListener(self) else {
                 return
@@ -100,9 +148,14 @@ class RefreshHandler: NSObject, RefreshServer {
 
         // launch SideStore if it's not running
         if (sideStorePid <= 0 || getpgid(sideStorePid) <= 0) && launchContinuation == nil {
-            let lcHome = String(cString:getenv("LC_HOME_PATH"))
+            guard let home = getenv("LC_HOME_PATH") else {
+                throw NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "LiveContainer's data directory is unavailable."])
+            }
+            let lcHome = String(cString: home)
             let sideStoreHomeURL = URL(fileURLWithPath: lcHome).appendingPathComponent("Documents/SideStore")
-            let bookmarkData = bookmarkForURL(sideStoreHomeURL)!
+            guard let bookmarkData = bookmarkForURL(sideStoreHomeURL) else {
+                throw NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unable to access the built-in SideStore container."])
+            }
 
             // start LiveProcess
             let extensionItem = NSExtensionItem()
@@ -130,34 +183,67 @@ class RefreshHandler: NSObject, RefreshServer {
                 return
             }
             self.ext = ext
+            let attemptID = UUID()
+            launchLock.withLock {
+                launchReady = false
+                launchGeneration = attemptID
+                launchFailure = nil
+            }
             
             ext.setRequestInterruptionBlock { uuid in
+                guard self.launchLock.withLock({ self.launchGeneration == attemptID }) else { return }
                 self.c?.resume(throwing: NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Built-in SideStore quit unexpectedly"]))
                 self.c = nil
                 self.sideStorePid = 0
-                self.launchContinuation = nil
+                self.client = nil
+                let waiting = self.launchLock.withLock { () -> UnsafeContinuation<Void, Error>? in
+                    self.launchReady = false
+                    self.launchFailure = NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Built-in SideStore quit during startup."])
+                    let waiting = self.launchContinuation
+                    self.launchContinuation = nil
+                    return waiting
+                }
+                waiting?.resume(throwing: NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Built-in SideStore quit during startup."]))
             }
             
             let uuid = await ext.beginRequest(withInputItems: [extensionItem])
             sideStorePid = ext.pid(forRequestIdentifier: uuid)
             
             try await withUnsafeThrowingContinuation { c in
-                self.launchContinuation = c
+                let state = self.launchLock.withLock { () -> (Bool, NSError?) in
+                    if self.launchReady { return (true, nil) }
+                    if let failure = self.launchFailure { return (false, failure) }
+                    self.launchContinuation = c
+                    return (false, nil)
+                }
+                if state.0 {
+                    c.resume()
+                    return
+                }
+                if let error = state.1 {
+                    c.resume(throwing: error)
+                    return
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 300) {
-                    if let c = self.launchContinuation {
-                        c.resume(throwing: NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Built-in SideStore failed to start in reasonable time"]))
+                    let waiting = self.launchLock.withLock { () -> UnsafeContinuation<Void, Error>? in
+                        guard self.launchGeneration == attemptID else { return nil }
+                        let waiting = self.launchContinuation
                         self.launchContinuation = nil
+                        return waiting
+                    }
+                    if let waiting {
+                        waiting.resume(throwing: NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Built-in SideStore failed to start in reasonable time"]))
                         ext._kill(9)
                     }
                 }
             }
         }
-        self.client?.refreshAllApps(withIdentifier: identifier, mangledTypeName: mangledName)
-        
-        try await withUnsafeThrowingContinuation { c in
-            self.c = c
-        }
-        
+    }
+
+    func requestProfileEvidence() async throws {
+        try await ensureSideStoreRunning()
+        guard let client else { return }
+        client.requestProfileEvidence()
     }
     
     func updateProgress(_ value: Double) {
@@ -180,8 +266,13 @@ class RefreshHandler: NSObject, RefreshServer {
     }
     
     func finishedLaunching() {
-        launchContinuation?.resume()
-        launchContinuation = nil
+        let waiting = launchLock.withLock { () -> UnsafeContinuation<Void, Error>? in
+            launchReady = true
+            let waiting = launchContinuation
+            launchContinuation = nil
+            return waiting
+        }
+        waiting?.resume()
     }
 
     func add(_ request: UNNotificationRequest) {

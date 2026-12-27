@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 
 typedef struct {
     const uint8_t *bytes;
@@ -55,6 +56,26 @@ static inline bool LCProfileGetPlist(LCProfileBytes input, LCProfileBytes *plist
 
 static inline bool LCProfileNeedsRefresh(double secondsRemaining) {
     return secondsRemaining < 24.0 * 60.0 * 60.0;
+}
+
+// A profile observation is not proof of the device's current state indefinitely:
+// another sideloader can replace profiles without notifying LiveContainer.
+static inline bool LCProfileEvidenceNeedsRedirect(double observationAge, double secondsRemaining) {
+    return isfinite(observationAge) && isfinite(secondsRemaining) &&
+           observationAge >= 0 && observationAge <= 10.0 * 60.0 &&
+           LCProfileNeedsRefresh(secondsRemaining);
+}
+
+static inline bool LCProfileEvidenceShouldProbe(bool hasEvidence, double observationAge,
+                                                 double secondsRemaining, bool hasAttempt,
+                                                 double attemptAge) {
+    bool usable = hasEvidence && isfinite(observationAge) && observationAge >= 0 &&
+                  isfinite(secondsRemaining);
+    if (usable && observationAge <= 10.0 * 60.0) return false;
+    if (usable && secondsRemaining > 30.0 * 60.0 * 60.0) return false;
+    double retry = usable ? 15.0 * 60.0 : 60.0 * 60.0;
+    if (hasAttempt && isfinite(attemptAge) && attemptAge >= 0 && attemptAge < retry) return false;
+    return true;
 }
 
 static inline bool LCProfileNoticeIsFresh(double ageSeconds) {

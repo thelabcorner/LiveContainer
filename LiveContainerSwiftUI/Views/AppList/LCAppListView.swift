@@ -485,6 +485,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
     }
     func onAppear() {
+        LCSharedUtils.scheduleProfileEvidenceProbeIfNeeded()
         for app in sharedModel.apps {
             app.delegate = self
         }

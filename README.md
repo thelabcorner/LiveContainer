@@ -66,7 +66,9 @@ Nightly
 
 ### LiveContainer+SideStore
 
-When the installed LiveContainer provisioning profile has less than 24 hours left, launching a guest opens built-in SideStore instead and shows a one-time banner explaining why. Use **My Apps → Refresh All**, then reopen LiveContainer. This does not refresh automatically and does not affect the standalone IPA. If iOS already refuses to open the bundle after expiration, use a standalone sideloader to recover.
+When a recent device profile check confirms that LiveContainer has less than 24 hours left, launching a guest opens built-in SideStore and explains why. Use **My Apps → Refresh All**, then reopen LiveContainer. The check uses the device's installed profiles, not the embedded installation-time profile. When it cannot verify the current status, guest launches continue; enable the SideStore VPN and open SideStore to retry. This does not automatically refresh apps or affect the standalone IPA. If iOS already refuses to open the bundle after expiration, use a standalone sideloader to recover.
+
+The integrated build pins SideStore and applies the profile-evidence patches in `.github/patches`. When invoking `.github/build_github.sh` directly, set `SIDESTORE_IPA` to the absolute path of the patched SideStore IPA; the packaging script intentionally refuses an unspecified prebuilt SideStore.
 
 |Stable|Nightly|
 |:-:|:-:|

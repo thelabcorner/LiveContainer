@@ -127,39 +127,72 @@ static BOOL LCSideStoreRefreshNoticePending;
     return [nud objectForKey:@"LCCertificatePassword"];
 }
 
-+ (BOOL)shouldRedirectGuestToSideStore {
-    if (!NSUserDefaults.sideStoreExist) return NO;
++ (NSDictionary *)installedProfileEvidence {
+    if (!NSUserDefaults.sideStoreExist) return nil;
 
-    // Use the installed host, not the guest's main bundle or certificate cache.
-    static NSDate *expiration;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSURL *host = lcMainBundle.bundleURL;
-        if (NSUserDefaults.isLiveProcess) {
-            host = host.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
-        }
-        NSURL *url = [host URLByAppendingPathComponent:@"embedded.mobileprovision"];
-        NSNumber *size;
-        if (![url getResourceValue:&size forKey:NSURLFileSizeKey error:nil] ||
-            size.unsignedLongLongValue > 8 * 1024 * 1024) return;
-        NSData *profile = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
-        LCProfileBytes plist;
-        if (!profile || !LCProfileGetPlist((LCProfileBytes){profile.bytes, profile.length}, &plist)) {
-            if (profile) NSLog(@"[LC] Cannot read installed profile expiry; leaving guest launches unchanged.");
-            return;
-        }
-        id decoded = [NSPropertyListSerialization propertyListWithData:[NSData dataWithBytes:plist.bytes length:plist.length]
-                                                              options:NSPropertyListImmutable format:NULL error:NULL];
-        NSDictionary *fields = [decoded isKindOfClass:NSDictionary.class] ? decoded : nil;
-        NSDate *expires = [fields[@"ExpirationDate"] isKindOfClass:NSDate.class] ? fields[@"ExpirationDate"] : nil;
-        NSDate *created = [fields[@"CreationDate"] isKindOfClass:NSDate.class] ? fields[@"CreationDate"] : nil;
-        if (expires && (!created || [expires compare:created] == NSOrderedDescending)) {
-            expiration = expires;
-        } else {
-            NSLog(@"[LC] Invalid installed profile expiry; leaving guest launches unchanged.");
-        }
-    });
-    return expiration != nil && LCProfileNeedsRefresh(expiration.timeIntervalSinceNow);
+    // SideStore queries the device's installed profiles. The embedded profile is
+    // an install-time snapshot and is not refreshed by profile-only installs.
+    const char *home = getenv("LC_HOME_PATH");
+    if (!home || !*home) return nil;
+    NSString *path = [[NSString stringWithUTF8String:home]
+        stringByAppendingPathComponent:@"Documents/SideStore/Library/Caches/LCInstalledProfileEvidence.plist"];
+    NSDictionary *fileInfo = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    if (!fileInfo || [fileInfo fileSize] > 64 * 1024) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:path options:0 error:nil];
+    id parsed = data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil] : nil;
+    if (![parsed isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *record = parsed;
+    if (![record[@"version"] isKindOfClass:NSNumber.class] || [record[@"version"] integerValue] != 1) return nil;
+    NSString *epochPath = [[path stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"LCInstalledProfileEpoch"];
+    NSDictionary *epochInfo = [NSFileManager.defaultManager attributesOfItemAtPath:epochPath error:nil];
+    if (!epochInfo || [epochInfo fileSize] == 0 || [epochInfo fileSize] > 128 ||
+        ![record[@"epoch"] isKindOfClass:NSData.class]) return nil;
+    NSData *epoch = [NSData dataWithContentsOfFile:epochPath options:0 error:nil];
+    if (!epoch || ![record[@"epoch"] isEqual:epoch]) return nil;
+
+    NSURL *hostURL = lcMainBundle.bundleURL;
+    if (NSUserDefaults.isLiveProcess) hostURL = hostURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+    NSBundle *host = [NSBundle bundleWithURL:hostURL];
+    if (![record[@"hostBundlePath"] isKindOfClass:NSString.class] ||
+        ![record[@"hostBundlePath"] isEqual:hostURL.URLByStandardizingPath.path] || !host.executablePath) return nil;
+    NSDictionary *actual = [NSFileManager.defaultManager attributesOfItemAtPath:host.executablePath error:nil];
+    if (!actual || ![record[@"executableFileNumber"] isKindOfClass:NSNumber.class] ||
+        ![record[@"executableSize"] isKindOfClass:NSNumber.class] ||
+        ![record[@"executableModified"] isKindOfClass:NSDate.class] ||
+        ![record[@"executableFileNumber"] isEqual:actual[NSFileSystemFileNumber]] ||
+        ![record[@"executableSize"] isEqual:actual[NSFileSize]] ||
+        ![record[@"executableModified"] isEqual:actual[NSFileModificationDate]]) return nil;
+
+    NSDate *observed = [record[@"observedAt"] isKindOfClass:NSDate.class] ? record[@"observedAt"] : nil;
+    NSDate *expires = [record[@"expirationDate"] isKindOfClass:NSDate.class] ? record[@"expirationDate"] : nil;
+    if (!observed || !expires) return nil;
+    return record;
+}
+
++ (BOOL)shouldRedirectGuestToSideStore {
+    NSDictionary *record = [self installedProfileEvidence];
+    NSDate *observed = record[@"observedAt"];
+    NSDate *expires = record[@"expirationDate"];
+    if (!observed || !expires) return NO;
+    return LCProfileEvidenceNeedsRedirect(-observed.timeIntervalSinceNow, expires.timeIntervalSinceNow);
+}
+
++ (void)scheduleProfileEvidenceProbeIfNeeded {
+    if (!NSUserDefaults.sideStoreExist || NSUserDefaults.isLiveProcess) return;
+    NSDictionary *record = [self installedProfileEvidence];
+    NSDate *observed = record[@"observedAt"];
+    NSDate *expires = record[@"expirationDate"];
+    NSDate *lastAttempt = [lcUserDefaults objectForKey:@"LCProfileEvidenceProbeAttempt"];
+    BOOL hasAttempt = [lastAttempt isKindOfClass:NSDate.class];
+    if (!LCProfileEvidenceShouldProbe(observed && expires,
+                                      observed ? -observed.timeIntervalSinceNow : 0,
+                                      expires ? expires.timeIntervalSinceNow : 0,
+                                      hasAttempt, hasAttempt ? -lastAttempt.timeIntervalSinceNow : 0)) return;
+    Class probe = NSClassFromString(@"LCSideStoreProfileProbe");
+    SEL selector = NSSelectorFromString(@"schedule");
+    if (![probe respondsToSelector:selector]) return;
+    [lcUserDefaults setObject:NSDate.date forKey:@"LCProfileEvidenceProbeAttempt"];
+    ((void (*)(id, SEL))[probe methodForSelector:selector])(probe, selector);
 }
 
 + (void)markSideStoreRefreshRedirect {

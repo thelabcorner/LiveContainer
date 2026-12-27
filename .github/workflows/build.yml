@@ -30,6 +30,19 @@ jobs:
         uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Checkout pinned SideStore source
+        uses: actions/checkout@v6
+        with:
+          repository: LiveContainer/SideStore
+          ref: 6c257acf15ef95a47759aaf4ff73819d5305d03a
+          path: sidestore-source
+          submodules: recursive
+      - name: Apply profile evidence bridge
+        run: |
+          git -C sidestore-source apply --check "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
+          git -C sidestore-source apply "$GITHUB_WORKSPACE/.github/patches/sidestore-profile-evidence.patch"
+          git -C sidestore-source/Dependencies/minimuxer apply --check "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
+          git -C sidestore-source/Dependencies/minimuxer apply "$GITHUB_WORKSPACE/.github/patches/minimuxer-profile-evidence.patch"
       - name: Set Scheme
         id: scheme
         run: |
@@ -60,6 +73,11 @@ jobs:
       - name: Prepare Dependencies
         run: |
           sh .github/prepare_dependencies.sh
+      - name: Build integrated SideStore
+        working-directory: sidestore-source
+        run: |
+          brew install ldid
+          make build fakesign ipa
       - name: Archive
         env:
           scheme: ${{ steps.scheme.outputs.scheme }}
@@ -74,6 +92,8 @@ jobs:
           name: ${{ env.archive_path }}.xcarchive.tar
           path: ${{ env.archive_path }}.xcarchive.tar
       - name: Create IPA
+        env:
+          SIDESTORE_IPA: ${{ github.workspace }}/sidestore-source/SideStore.ipa
         run: |
           sh .github/build_github.sh
 

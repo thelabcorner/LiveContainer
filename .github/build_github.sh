@@ -39,9 +39,11 @@ mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Key string LCOpenSideStore" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:DefaultValue bool false" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 
-# download SideStore
+# Use the SideStore build that contains the installed-profile bridge.
 cd tmp
-wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa
+: "${SIDESTORE_IPA:?SIDESTORE_IPA must point to the patched SideStore IPA}"
+test -f "$SIDESTORE_IPA" || exit 1
+cp "$SIDESTORE_IPA" SideStore.ipa
 unzip SideStore.ipa
 cd ..
 

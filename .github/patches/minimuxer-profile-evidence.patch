@@ -1,0 +1,179 @@
+diff --git a/DeviceGateway/DeviceGatewayAPI.swift b/DeviceGateway/DeviceGatewayAPI.swift
+index 0a581fb..9d4e0df 100644
+--- a/DeviceGateway/DeviceGatewayAPI.swift
++++ b/DeviceGateway/DeviceGatewayAPI.swift
+@@ -47,6 +47,7 @@ public protocol DeviceGatewayAPI: AnyObject, Sendable {
+     func installProvisioningProfile(profile: Data) async throws
+     func removeProvisioningProfile(id: String) async throws
+     func dumpProfiles(docsPath: String) async throws -> String
++    func listProvisioningProfiles() async throws -> [Data]
+     func removeApp(bundleId: String) async throws
+     func sendIpaAfc(bundleId: String, ipaBytes: Data) async throws
+     func sendAppBundleAfc(bundleId: String, appURL: URL) async throws
+diff --git a/DeviceGateway/idevice/IdeviceGateway.swift b/DeviceGateway/idevice/IdeviceGateway.swift
+index e9310d0..acec4c5 100644
+--- a/DeviceGateway/idevice/IdeviceGateway.swift
++++ b/DeviceGateway/idevice/IdeviceGateway.swift
+@@ -1286,6 +1286,48 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
+         }
+     }
+ 
++    private func syncListProvisioningProfiles() throws -> [Data] {
++        try verifyInitialized()
++        return try performWithEitherService(
++            connectRP: misagent_connect_rsd,
++            connectLockdown: misagent_connect,
++            cleanup: misagent_client_free,
++            serviceName: "misagent"
++        ) { client in
++            var profiles: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?
++            var lengths: UnsafeMutablePointer<Int>?
++            var count = 0
++            if let error = misagent_copy_all(client, &profiles, &lengths, &count) {
++                defer { idevice_error_free(error) }
++                throw IdeviceGatewayError(.serviceError, reason: self.getErrorMessage(from: error))
++            }
++            guard count >= 0 else {
++                throw IdeviceGatewayError(.serviceError, reason: "Invalid profile count")
++            }
++            guard let profiles, let lengths else {
++                if count == 0 { return [] }
++                throw IdeviceGatewayError(.serviceError, reason: "Incomplete profile list")
++            }
++            defer { misagent_free_profiles(profiles, lengths, count) }
++            guard count <= 1024 else {
++                throw IdeviceGatewayError(.serviceError, reason: "Invalid profile count")
++            }
++            var result: [Data] = []
++            var total = 0
++            result.reserveCapacity(count)
++            for i in 0..<count {
++                let length = lengths[i]
++                guard let bytes = profiles[i], length > 0, length <= 8 * 1024 * 1024,
++                      total <= 64 * 1024 * 1024 - length else {
++                    throw IdeviceGatewayError(.serviceError, reason: "Invalid or incomplete profile data")
++                }
++                total += length
++                result.append(Data(bytes: bytes, count: length))
++            }
++            return result
++        }
++    }
++
+     private func syncDumpProfiles(docsPath: String) throws -> String {
+         debugLog("[IdeviceGateway] dumpProfiles() called, docsPath: \(docsPath)")
+         try verifyInitialized()
+@@ -2365,6 +2407,12 @@ extension IdeviceGateway {
+         }
+     }
+ 
++    public func listProvisioningProfiles() async throws -> [Data] {
++        try await withFFIDispatch {
++            try self.syncListProvisioningProfiles()
++        }
++    }
++
+     public func dumpProfiles(docsPath: String) async throws -> String {
+         try await withFFIDispatch {
+             try self.syncDumpProfiles(docsPath: docsPath)
+diff --git a/DeviceGateway/libimobiledevice/LibimobiledeviceGateway.swift b/DeviceGateway/libimobiledevice/LibimobiledeviceGateway.swift
+index 44de525..14f1b6d 100644
+--- a/DeviceGateway/libimobiledevice/LibimobiledeviceGateway.swift
++++ b/DeviceGateway/libimobiledevice/LibimobiledeviceGateway.swift
+@@ -687,6 +687,54 @@ public final class LibimobiledeviceGateway: BaseDeviceGateway, DeviceGatewayAPI,
+         }
+     }
+ 
++    private func validateProfiles(_ profiles: [Data]) throws -> [Data] {
++        guard profiles.count <= 1024 else {
++            throw LibimobiledeviceGatewayError(.serviceError, reason: "Invalid profile count")
++        }
++        var total = 0
++        for profile in profiles {
++            guard !profile.isEmpty, profile.count <= 8 * 1024 * 1024,
++                  total <= 64 * 1024 * 1024 - profile.count else {
++                throw LibimobiledeviceGatewayError(.serviceError, reason: "Invalid profile data")
++            }
++            total += profile.count
++        }
++        return profiles
++    }
++
++    private func syncListProvisioningProfiles() throws -> [Data] {
++        if pairingFileType == .rppairing {
++            return try withRSDService(.misagent) { stream in
++                try rsdSendPlist(stream, dict: ["MessageType": "CopyAll"])
++                let response = try rsdRecvPlist(stream, timeoutMs: 10000)
++                guard let profiles = response["ProfileArray"] as? [Data] else {
++                    throw LibimobiledeviceGatewayError(.serviceError, reason: "Incomplete profile response")
++                }
++                return try self.validateProfiles(profiles)
++            }
++        }
++        return try withService(service: .misagent, create: misagent_client_new, cleanup: misagent_client_free) { client in
++            var plist: plist_t?
++            let result = misagent_copy_all(client, &plist)
++            guard result == MISAGENT_E_SUCCESS, let plist else {
++                throw LibimobiledeviceGatewayError(.serviceError, reason: "misagent_copy_all failed")
++            }
++            defer { plist_free(plist) }
++            var xml: UnsafeMutablePointer<CChar>?
++            var length: UInt32 = 0
++            plist_to_xml(plist, &xml, &length)
++            guard let xml, length > 0 else {
++                throw LibimobiledeviceGatewayError(.serviceError, reason: "Unable to decode profile response")
++            }
++            defer { free(xml) }
++            let value = try PropertyListSerialization.propertyList(from: Data(bytes: xml, count: Int(length)), options: [], format: nil)
++            guard let profiles = value as? [Data] else {
++                throw LibimobiledeviceGatewayError(.serviceError, reason: "Invalid profile response")
++            }
++            return try self.validateProfiles(profiles)
++        }
++    }
++
+     func syncDumpProfiles(docsPath: String) throws -> String {
+         let path = docsPath.hasPrefix("file://") ? String(docsPath.dropFirst(7)) : docsPath
+         let dumpDir = path.hasSuffix("/Profiles") || path.hasSuffix("/Profiles/") ? path : "\(path)/Profiles"
+@@ -1470,6 +1518,12 @@ extension LibimobiledeviceGateway {
+         }
+     }
+ 
++    public func listProvisioningProfiles() async throws -> [Data] {
++        try await withFFIDispatch {
++            try self.syncListProvisioningProfiles()
++        }
++    }
++
+     public func dumpProfiles(docsPath: String) async throws -> String {
+         try await withFFIDispatch {
+             try self.syncDumpProfiles(docsPath: docsPath)
+diff --git a/Sources/MinimuxerApi.swift b/Sources/MinimuxerApi.swift
+index 419b667..79b3a11 100644
+--- a/Sources/MinimuxerApi.swift
++++ b/Sources/MinimuxerApi.swift
+@@ -120,6 +120,7 @@ public protocol MinimuxerAPI: AnyObject {
+     func installProvisioningProfile(profile: Data) async throws
+     func removeProvisioningProfile(id: String) async throws
+     func dumpProfiles(docsPath: String, mode: ProfileDumpMode) async throws -> String
++    func listProvisioningProfiles() async throws -> [Data]
+ 
+     func afcListDirectory(bundleId: String, path: String) async throws -> [String]
+     func afcReadFile(bundleId: String, path: String) async throws -> Data
+diff --git a/Sources/MinimuxerImpl.swift b/Sources/MinimuxerImpl.swift
+index 4c05971..b8eace6 100644
+--- a/Sources/MinimuxerImpl.swift
++++ b/Sources/MinimuxerImpl.swift
+@@ -480,6 +480,12 @@ final internal class MinimuxerImpl: MinimuxerAPI {
+         }
+     }
+ 
++    func listProvisioningProfiles() async throws(MinimuxerError) -> [Data] {
++        try await runWithChecks("while listing profiles", catchAll: MinimuxerError.createMisagent) {
++            try await self.gateway.listProvisioningProfiles()
++        }
++    }
++
+     func dumpProfiles(docsPath: String, mode: ProfileDumpMode = .zip) async throws(MinimuxerError) -> String {
+         try await runWithChecks("while dumping profiles", catchAll: MinimuxerError.createMisagent) {
+             switch mode {

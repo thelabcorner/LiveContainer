@@ -697,6 +697,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if(sideStoreExist) {
         if (!isLiveProcess && (isSideStore || ![guestAppInfo[@"dontInjectTweakLoader"] boolValue])) {
             dlopen([lcMainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/SideStoreSupport.framework/SideStoreSupport"].UTF8String, RTLD_LAZY);
+            if (!isSideStore) [LCSharedUtils scheduleProfileEvidenceProbeIfNeeded];
         } else if (isLiveProcess && isSideStore) {
             dlopen([lcMainBundle.bundlePath stringByAppendingPathComponent:@"../../Frameworks/SideStoreSupport.framework/SideStoreSupport"].UTF8String, RTLD_LAZY);
         }

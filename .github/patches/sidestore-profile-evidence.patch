@@ -1,0 +1,271 @@
+diff --git a/SideStore/AppBootManager.swift b/SideStore/AppBootManager.swift
+index 67991bce..2ffc439d 100644
+--- a/SideStore/AppBootManager.swift
++++ b/SideStore/AppBootManager.swift
+@@ -142,6 +142,7 @@ public final class AppBootManager {
+ 
+             do {
+                 try await self.startMinimuxer(pairingFile: pf)
++                await LCHostProfileEvidence.shared.scheduleCapture()
+             } catch {
+                 debugLog("[AppBootManager] Failed to start minimuxer: \(error)")
+             }
+diff --git a/SideStore/Core/DeviceApi/MinimuxerWrapper.swift b/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
+index 9dfb2c5d..5136424f 100644
+--- a/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
++++ b/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
+@@ -279,8 +279,15 @@ func installProvisioningProfiles(_ profileData: Data) async throws {
+     debugLog("[SideStore] installProvisioningProfiles(profileData) is no-op on simulator")
+     #else
+     debugLog("[SideStore] installProvisioningProfiles(profileData) invoked")
+-    try await withRemotePairingRetry {
+-        try await minimuxer.core.installProvisioningProfile(profile: profileData)
++    await LCHostProfileEvidence.shared.beginMutation()
++    do {
++        try await withRemotePairingRetry {
++            try await minimuxer.core.installProvisioningProfile(profile: profileData)
++        }
++        await LCHostProfileEvidence.shared.endMutation()
++    } catch {
++        await LCHostProfileEvidence.shared.endMutation()
++        throw error
+     }
+     #endif
+ }
+@@ -291,8 +298,15 @@ func removeProvisioningProfile(_ id: String) async throws {
+     debugLog("[SideStore] removeProvisioningProfile(id) is no-op on simulator")
+     #else
+     debugLog("[SideStore] removeProvisioningProfile(id) invoked")
+-    try await withRemotePairingRetry {
+-        try await minimuxer.core.removeProvisioningProfile(id: id)
++    await LCHostProfileEvidence.shared.beginMutation()
++    do {
++        try await withRemotePairingRetry {
++            try await minimuxer.core.removeProvisioningProfile(id: id)
++        }
++        await LCHostProfileEvidence.shared.endMutation()
++    } catch {
++        await LCHostProfileEvidence.shared.endMutation()
++        throw error
+     }
+     #endif
+ }
+@@ -421,6 +435,13 @@ func safeAttachDebugger(_ pid: UInt32) async throws {
+     try await attachDebugger(pid)
+ }
+ 
++func safeListInstalledProfiles() async throws -> [Data] {
++    try await ensureMinimuxerReady()
++    return try await withRemotePairingRetry {
++        try await minimuxer.core.listProvisioningProfiles()
++    }
++}
++
+ func dumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws -> String {
+     defer { debugLog("[SideStore] dumpProfiles(docsPath) completed") }
+     #if targetEnvironment(simulator)
+diff --git a/SideStore/Core/Profiles/LCHostProfileEvidence.swift b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
+new file mode 100644
+index 00000000..3ce53b8c
+--- /dev/null
++++ b/SideStore/Core/Profiles/LCHostProfileEvidence.swift
+@@ -0,0 +1,199 @@
++//
++//  LCHostProfileEvidence.swift
++//  SideStore
++//
++//  Records a bounded observation of the profiles installed on this device for
++//  LiveContainer. A failed query is unknown, never evidence of expiration.
++//
++
++import Foundation
++import Darwin
++import Minimuxer
++import SideSign
++
++actor LCHostProfileEvidence {
++    static let shared = LCHostProfileEvidence()
++
++    private var generation: UInt64 = 0
++    private var pending: Task<Void, Never>?
++    private var mutations = 0
++
++    private var snapshotURL: URL? {
++        guard let rawHome = getenv("LC_HOME_PATH") else {
++            return nil
++        }
++        let home = String(cString: rawHome)
++        guard !home.isEmpty else { return nil }
++        return URL(fileURLWithPath: home, isDirectory: true)
++            .appendingPathComponent("Documents/SideStore/Library/Caches/LCInstalledProfileEvidence.plist")
++    }
++
++    private var epochURL: URL? {
++        snapshotURL?.deletingLastPathComponent().appendingPathComponent("LCInstalledProfileEpoch")
++    }
++
++    private func advanceEpoch() {
++        guard let epochURL else { return }
++        do {
++            try FileManager.default.createDirectory(at: epochURL.deletingLastPathComponent(),
++                                                    withIntermediateDirectories: true)
++            try Data(UUID().uuidString.utf8).write(to: epochURL, options: .atomic)
++        } catch {
++            debugLog("[LC profile evidence] Could not update profile generation")
++        }
++    }
++
++    // Called before a profile mutation so an earlier observation cannot race it.
++    func invalidate() {
++        generation &+= 1
++        pending?.cancel()
++        pending = nil
++        if let url = snapshotURL {
++            try? FileManager.default.removeItem(at: url)
++        }
++    }
++
++    func beginMutation() {
++        mutations += 1
++        advanceEpoch()
++        invalidate()
++    }
++
++    func endMutation() {
++        guard mutations > 0 else { return }
++        mutations -= 1
++        if mutations == 0 { scheduleCapture() }
++    }
++
++    // Debounce a burst of profile installations into one device query.
++    func scheduleCapture() {
++        guard snapshotURL != nil, mutations == 0 else { return }
++        generation &+= 1
++        let expectedGeneration = generation
++        pending?.cancel()
++        pending = Task {
++            do {
++                try await Task.sleep(nanoseconds: 2_000_000_000)
++            } catch {
++                return
++            }
++            await self.capture(expectedGeneration: expectedGeneration)
++        }
++    }
++
++    func captureNow() async {
++        guard snapshotURL != nil, mutations == 0 else { return }
++        generation &+= 1
++        pending?.cancel()
++        await capture(expectedGeneration: generation)
++    }
++
++    private func capture(expectedGeneration: UInt64) async {
++        guard expectedGeneration == generation, mutations == 0, !Task.isCancelled,
++              let snapshotURL, let epochURL else { return }
++
++        do {
++            if !FileManager.default.fileExists(atPath: epochURL.path) { advanceEpoch() }
++            let epoch = try Data(contentsOf: epochURL)
++            guard !epoch.isEmpty, epoch.count <= 128 else { return }
++            let profileData = try await safeListInstalledProfiles()
++            let deviceUDID = try await fetchUDID()
++            guard expectedGeneration == generation, !Task.isCancelled,
++                  let app = ALTApplication(fileURL: Bundle.Info.activeBundleURL),
++                  let executable = app.executableURL,
++                  let actualCert = CertificateManager.shared.getSigningCertificate(at: Bundle.Info.activeBundleURL)?.data,
++                  let attrs = try? FileManager.default.attributesOfItem(atPath: executable.path),
++                  let fileNumber = attrs[.systemFileNumber] as? NSNumber,
++                  let fileSize = attrs[.size] as? NSNumber,
++                  let modified = attrs[.modificationDate] as? Date else { return }
++
++            let signedEntitlements = app.entitlements
++            guard let signedAppID = signedEntitlements["application-identifier"] as? String,
++                  !signedAppID.isEmpty, !deviceUDID.isEmpty else { return }
++
++            var candidates: [ALTProvisioningProfile] = []
++            for data in profileData {
++                // A profile we cannot decode could be a newer compatible one.
++                // Treat the entire observation as unknown rather than skipping it.
++                guard let profile = try? ALTProvisioningProfile(data: data) else { return }
++                guard profile.creationDate < profile.expirationDate,
++                      profile.creationDate <= Date(),
++                      profile.deviceIDs.contains(where: { $0.caseInsensitiveCompare(deviceUDID) == .orderedSame }),
++                      profile.certificates.contains(where: { $0.data == actualCert }),
++                      let profileAppID = profile.entitlements["application-identifier"] as? String,
++                      Self.authorizes(profileAppID, signedAppID),
++                      Self.authorizesEntitlements(profile.entitlements, signedEntitlements) else { continue }
++                candidates.append(profile)
++            }
++            // No suitable profile (including decode errors) is unknown, not expired.
++            guard let best = candidates.max(by: { $0.expirationDate < $1.expirationDate }),
++                  expectedGeneration == generation, !Task.isCancelled else { return }
++
++            let record: [String: Any] = [
++                "version": 1,
++                "epoch": epoch,
++                "hostBundlePath": Bundle.Info.activeBundleURL.standardizedFileURL.path,
++                "executableFileNumber": fileNumber,
++                "executableSize": fileSize,
++                "executableModified": modified,
++                "observedAt": Date(),
++                "expirationDate": best.expirationDate,
++                "profileUUID": best.uuid.uuidString
++            ]
++            let data = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
++            try FileManager.default.createDirectory(at: snapshotURL.deletingLastPathComponent(),
++                                                    withIntermediateDirectories: true)
++            guard expectedGeneration == generation, !Task.isCancelled,
++                  (try? Data(contentsOf: epochURL)) == epoch else { return }
++            try data.write(to: snapshotURL, options: .atomic)
++        } catch {
++            // Do not turn connectivity, decoding, or storage failures into expiration.
++            debugLog("[LC profile evidence] Could not verify installed profiles: \(error.localizedDescription)")
++        }
++    }
++
++    private static func authorizes(_ allowed: String, _ requested: String) -> Bool {
++        if allowed == requested { return true }
++        guard allowed.hasSuffix("*") else { return false }
++        return requested.hasPrefix(String(allowed.dropLast()))
++    }
++
++    private static func authorizesValue(_ allowed: Any, _ requested: Any) -> Bool {
++        if let a = allowed as? String, let r = requested as? String {
++            return authorizes(a, r)
++        }
++        if let requestedValues = requested as? [Any], let allowedValues = allowed as? [Any] {
++            return requestedValues.allSatisfy { requestedValue in
++                allowedValues.contains { authorizesValue($0, requestedValue) }
++            }
++        }
++        if let requestedMap = requested as? [String: Any], let allowedMap = allowed as? [String: Any] {
++            return requestedMap.allSatisfy { key, value in
++                guard let permitted = allowedMap[key] else { return false }
++                return authorizesValue(permitted, value)
++            }
++        }
++        return (allowed as? NSObject)?.isEqual(requested) == true
++    }
++
++    private static func authorizesEntitlements(
++        _ allowed: [String: any Sendable], _ requested: [String: any Sendable]
++    ) -> Bool {
++        for (key, value) in requested {
++            // Team ID is independently checked through the application-identifier.
++            if key == "com.apple.developer.team-identifier" { continue }
++            guard let permitted = allowed[key], authorizesValue(permitted, value) else { return false }
++        }
++        return true
++    }
++}
++
++// Called through LiveProcess when the launcher needs a fresh observation.
++@objc(LCHostProfileEvidenceBridge)
++final class LCHostProfileEvidenceBridge: NSObject {
++    @objc static func requestCapture() {
++        Task {
++            await LCHostProfileEvidence.shared.captureNow()
++        }
++    }
++}
