@@ -43,6 +43,8 @@ jobs:
 
   ios18-diagnostic:
     name: Experimental iOS 18 build (Xcode 26)
+    permissions:
+      contents: write
     if: github.ref == 'refs/heads/fix/false-sidestore-expiry-redirect' && github.event_name == 'push'
     continue-on-error: true
     runs-on: macos-26
@@ -89,6 +91,17 @@ jobs:
         with:
           name: LiveContainer-SideStore-xcode26-experimental
           path: LiveContainer+SideStore.ipa
+      - name: Publish experimental IPA
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: profile-fix-${{ github.sha }}
+          name: "Experimental profile fix ${{ github.sha }}"
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          body: |
+            Experimental build for validating LiveContainer's installed-profile refresh check.
+            This build has not been verified on an iPhone. Install as an update; do not delete the existing app or its data.
+          files: LiveContainer+SideStore.ipa
 
   build:
     name: Build using xcodebuild command
